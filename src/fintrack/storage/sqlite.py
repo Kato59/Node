@@ -66,9 +66,11 @@ class SqliteSpendingReader:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
-    def total_spent(self, category_id: int, month: str) -> Decimal:
+    def total_spent(self, category_id: int, month: str, currency: str) -> Decimal:
         rows = self._conn.execute(
-            'SELECT amount FROM "transaction" WHERE category_id = ? AND substr(date, 1, 7) = ?',
-            (category_id, month),
+            'SELECT t.amount FROM "transaction" AS t '
+            "JOIN account AS a ON a.id = t.account_id "
+            "WHERE t.category_id = ? AND substr(t.date, 1, 7) = ? AND a.currency = ?",
+            (category_id, month, currency),
         ).fetchall()
         return sum((Decimal(amount) for (amount,) in rows), start=Decimal(0))

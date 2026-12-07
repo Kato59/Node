@@ -11,8 +11,10 @@ from fintrack.domain.services import BudgetService
 class _FakeSpending:
     def __init__(self, spent: Decimal) -> None:
         self.spent = spent
+        self.calls: list[tuple[int, str, str]] = []
 
-    def total_spent(self, category_id: int, month: str) -> Decimal:
+    def total_spent(self, category_id: int, month: str, currency: str) -> Decimal:
+        self.calls.append((category_id, month, currency))
         return self.spent
 
 
@@ -25,6 +27,14 @@ def test_budget_within_limit() -> None:
 
     assert status.remaining == Decimal("59.50")
     assert not status.over_budget
+
+
+def test_budget_queries_spending_in_budget_currency() -> None:
+    spending = _FakeSpending(Decimal(0))
+
+    BudgetService(spending).status(_budget())
+
+    assert spending.calls == [(1, "2026-12", "UAH")]
 
 
 def test_budget_over_limit_is_signalled() -> None:

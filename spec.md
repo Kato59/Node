@@ -49,7 +49,7 @@ erDiagram
     }
 ```
 
-Усі зв'язки 1:N; суми — `Decimal`, валюта — ISO-код; `BUDGET` унікальний за `(category_id, month)`.
+Усі зв'язки 1:N; суми — `Decimal`, валюта — ISO-код; `BUDGET` унікальний за `(category_id, month)`. Валюта транзакції = валюта її `ACCOUNT`; у `spent` бюджету входять лише транзакції в `BUDGET.currency` (без конвертації).
 
 ## Ключові сценарії
 

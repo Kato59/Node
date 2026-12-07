@@ -31,4 +31,20 @@ def test_total_spent_sums_only_matching_month(conn: sqlite3.Connection) -> None:
         [("10.10", "2026-12-01"), ("0.20", "2026-12-31"), ("99.00", "2026-11-30")],
     )
 
-    assert SqliteSpendingReader(conn).total_spent(1, "2026-12") == Decimal("10.30")
+    assert SqliteSpendingReader(conn).total_spent(1, "2026-12", "UAH") == Decimal("10.30")
+
+
+def test_total_spent_ignores_other_currencies(conn: sqlite3.Connection) -> None:
+    conn.executemany(
+        "INSERT INTO account (id, name, currency) VALUES (?, ?, ?)",
+        [(1, "Main", "UAH"), (2, "Travel", "USD")],
+    )
+    conn.execute("INSERT INTO category (id, name) VALUES (1, 'Food')")
+    conn.executemany(
+        'INSERT INTO "transaction" (account_id, category_id, amount, date) VALUES (?, 1, ?, ?)',
+        [(1, "100.00", "2026-12-05"), (2, "7.00", "2026-12-05")],
+    )
+    reader = SqliteSpendingReader(conn)
+
+    assert reader.total_spent(1, "2026-12", "UAH") == Decimal("100.00")
+    assert reader.total_spent(1, "2026-12", "USD") == Decimal("7.00")

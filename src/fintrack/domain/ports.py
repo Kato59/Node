@@ -11,6 +11,10 @@ class HealthProbe(Protocol):
 
 
 class SpendingReader(Protocol):
-    """Reads aggregated spending used to recalculate budgets."""
+    """Reads aggregated spending used to recalculate budgets.
 
-    def total_spent(self, category_id: int, month: str) -> Decimal: ...
+    Only transactions whose account currency equals ``currency`` are counted:
+    currency conversion is out of scope (spec.md).
+    """
+
+    def total_spent(self, category_id: int, month: str, currency: str) -> Decimal: ...

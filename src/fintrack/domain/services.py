@@ -26,5 +26,5 @@ class BudgetService:
         self._spending = spending
 
     def status(self, budget: Budget) -> BudgetStatus:
-        spent = self._spending.total_spent(budget.category_id, budget.month)
+        spent = self._spending.total_spent(budget.category_id, budget.month, budget.currency)
         return BudgetStatus(budget=budget, spent=spent)
