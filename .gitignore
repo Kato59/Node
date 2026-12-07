@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+
+# Python caches and build artefacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+
+# Local SQLite databases
+*.db
+*.sqlite3
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
