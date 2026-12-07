@@ -1,0 +1,24 @@
+#!/bin/sh
+# FinTrack pre-commit hook. Enabled by: git config core.hooksPath .githooks
+# (done automatically by `python scripts/check.py setup`).
+# Runs: ruff format --check, ruff check, mypy --strict, package import, pytest.
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if [ -x ".venv/Scripts/python.exe" ]; then
+    PY=".venv/Scripts/python.exe"   # Windows (Git for Windows runs hooks via sh)
+elif [ -x ".venv/bin/python" ]; then
+    PY=".venv/bin/python"           # Linux / macOS
+else
+    echo "pre-commit: .venv not found. Run: python scripts/check.py setup" >&2
+    exit 1
+fi
+
+echo "pre-commit: running FinTrack checks..."
+if ! "$PY" scripts/check.py check; then
+    echo "" >&2
+    echo "pre-commit: checks failed, commit aborted." >&2
+    exit 1
+fi
