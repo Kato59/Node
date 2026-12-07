@@ -62,7 +62,7 @@ erDiagram
 - [ ] `pyproject.toml`; пакет `src/fintrack/{api,domain,storage}`; середовище `pip` + `.venv` (або `uv`).
 - [ ] `GET /health` відповідає `200` (і `503`, якщо БД недоступна); застосунок стартує через `uvicorn`.
 - [ ] `ruff` (lint + format) і `mypy --strict` проходять без помилок.
-- [ ] pre-commit хук встановлено; `pre-commit run --all-files` зелений.
+- [ ] git-хук `.githooks/pre-commit` увімкнено (`core.hooksPath`) і блокує брудний коміт; `python scripts/check.py check` зелений.
 - [ ] smoke-тест `pytest` зелений (поріг покриття не вимагається).
 - [ ] Conventional Commits описані в `standards/`.
 
