@@ -55,12 +55,12 @@ erDiagram
 
 1. **Додавання транзакції** → фактичні витрати бюджету `(category, YYYY-MM дати)` перераховуються; якщо `spent > limit_amount`, відповідь містить сигнал `over_budget: true`. Транзакція **не блокується**.
 2. **Видалення транзакції** → витрати відповідного бюджету перераховуються; сигнал перевищення знімається, якщо `spent ≤ limit_amount`.
-3. **Health-check (ця ітерація)** → `GET /health` повертає `200 {"status": "ok"}`.
+3. **Health-check (ця ітерація)** → `GET /health` пінгує SQLite (`SELECT 1`): доступна → `200 {"status": "ok"}`, недоступна → `503 {"status": "unavailable"}`.
 
 ## Критерії прийняття (DoD ітерації 1)
 
 - [ ] `pyproject.toml`; пакет `src/fintrack/{api,domain,storage}`; середовище `pip` + `.venv` (або `uv`).
-- [ ] `GET /health` відповідає `200`; застосунок стартує через `uvicorn`.
+- [ ] `GET /health` відповідає `200` (і `503`, якщо БД недоступна); застосунок стартує через `uvicorn`.
 - [ ] `ruff` (lint + format) і `mypy --strict` проходять без помилок.
 - [ ] pre-commit хук встановлено; `pre-commit run --all-files` зелений.
 - [ ] smoke-тест `pytest` зелений (поріг покриття не вимагається).
