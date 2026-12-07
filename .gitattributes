@@ -1,0 +1,5 @@
+* text=auto
+# Shell scripts and Makefiles must keep LF, otherwise sh/make break on Windows checkouts.
+.githooks/* text eol=lf
+Makefile text eol=lf
+*.sh text eol=lf
