@@ -17,6 +17,7 @@ python scripts/check.py check      # або: make check
 
 `scripts/check.py` виконує **всі** кроки без зупинки на першій помилці й наприкінці друкує список невдалих.
 Конфігурація всіх інструментів — лише в `pyproject.toml`.
+`ruff format` перевіряє також Python-блоки (```` ```python ````) у Markdown: навмисно «поганий» код у документації позначайте як ```` ```text ````.
 
 ## Pre-commit хук
 - Файл `.githooks/pre-commit`, вмикається `git config core.hooksPath .githooks` (робить `python scripts/check.py setup`).
