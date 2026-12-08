@@ -5,21 +5,23 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from fintrack.domain.errors import ValidationError
+
 _ISO_4217 = re.compile(r"^[A-Z]{3}$")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 def validate_currency(code: str) -> str:
-    """Return the ISO 4217 code unchanged or raise ``ValueError``."""
+    """Return the ISO 4217 code unchanged or raise ``ValidationError``."""
     if not _ISO_4217.fullmatch(code):
-        raise ValueError(f"Invalid ISO 4217 currency code: {code!r}")
+        raise ValidationError(f"Invalid ISO 4217 currency code: {code!r}")
     return code
 
 
 def validate_month(month: str) -> str:
-    """Return a ``YYYY-MM`` month string unchanged or raise ``ValueError``."""
+    """Return a ``YYYY-MM`` month string unchanged or raise ``ValidationError``."""
     if not _MONTH.fullmatch(month):
-        raise ValueError(f"Invalid month, expected YYYY-MM: {month!r}")
+        raise ValidationError(f"Invalid month, expected YYYY-MM: {month!r}")
     return month
 
 
@@ -61,7 +63,7 @@ class Budget:
         validate_month(self.month)
         validate_currency(self.currency)
         if self.limit_amount < 0:
-            raise ValueError("Budget limit must be non-negative")
+            raise ValidationError("Budget limit must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)
