@@ -169,6 +169,17 @@ def _budget(row: sqlite3.Row) -> Budget:
     )
 
 
+def _month_range(month: str) -> tuple[str, str]:
+    """``YYYY-MM`` → half-open ISO date range ``[first day, first day of next month)``.
+
+    Lets ``(category_id, date)`` index ranges serve month filters (``substr(date, 1, 7)``
+    would only use the ``category_id`` prefix and scan the category's whole history).
+    """
+    year, mon = int(month[:4]), int(month[5:7])
+    nxt = (year + 1, 1) if mon == 12 else (year, mon + 1)
+    return f"{month}-01", f"{nxt[0]:04d}-{nxt[1]:02d}-01"
+
+
 def _dump_result(result: TransactionResult) -> str:
     tx, status = result.transaction, result.budget_status
     return json.dumps(
@@ -309,15 +320,16 @@ class SqliteTransactionRepository:
         category_id: int | None = None,
         month: str | None = None,
     ) -> list[Transaction]:
+        start, end = _month_range(month) if month is not None else (None, None)
         rows = self._s.run(
             "transactions.list_by_owner",
             'SELECT t.* FROM "transaction" AS t JOIN account AS a ON a.id = t.account_id '
             "WHERE a.owner_id = ? "
             "AND (? IS NULL OR t.account_id = ?) "
             "AND (? IS NULL OR t.category_id = ?) "
-            "AND (? IS NULL OR substr(t.date, 1, 7) = ?) "
+            "AND (? IS NULL OR (t.date >= ? AND t.date < ?)) "
             "ORDER BY t.date, t.id",
-            (owner_id, account_id, account_id, category_id, category_id, month, month),
+            (owner_id, account_id, account_id, category_id, category_id, month, start, end),
         )
         return [_transaction(row) for row in rows]
 
@@ -326,8 +338,8 @@ class SqliteTransactionRepository:
             "transactions.total_spent",
             'SELECT t.amount FROM "transaction" AS t '
             "JOIN account AS a ON a.id = t.account_id "
-            "WHERE t.category_id = ? AND substr(t.date, 1, 7) = ? AND a.currency = ?",
-            (category_id, month, currency),
+            "WHERE t.category_id = ? AND t.date >= ? AND t.date < ? AND a.currency = ?",
+            (category_id, *_month_range(month), currency),
         )
         # Summed in Python: SQLite's SUM() would go through float.
         return sum((Decimal(row["amount"]) for row in rows), start=Decimal(0))

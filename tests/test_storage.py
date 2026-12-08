@@ -26,6 +26,7 @@ from fintrack.storage.sqlite import (
     SqliteDatabase,
     SqliteIdempotencyStore,
     StorageStartupError,
+    _month_range,
 )
 from tests.conftest import LogLines
 
@@ -248,3 +249,26 @@ def test_db_file_lost_at_runtime_gives_503_and_is_not_recreated(db: SqliteDataba
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "1"
     assert not Path(db.path).exists()  # no silent empty database
+
+
+def test_spent_query_uses_category_date_index_range(db: SqliteDatabase) -> None:
+    conn = db.connect()
+    plan = " ".join(
+        row[3]
+        for row in conn.execute(
+            'EXPLAIN QUERY PLAN SELECT t.amount FROM "transaction" AS t '
+            "JOIN account AS a ON a.id = t.account_id "
+            "WHERE t.category_id = ? AND t.date >= ? AND t.date < ? AND a.currency = ?",
+            (1, *_month_range("2026-12"), "UAH"),
+        )
+    )
+
+    assert "transaction_category_date (category_id=? AND date>? AND date<?)" in plan
+
+
+@pytest.mark.parametrize(
+    ("month", "expected"),
+    [("2026-01", ("2026-01-01", "2026-02-01")), ("2026-12", ("2026-12-01", "2027-01-01"))],
+)
+def test_month_range_is_half_open(month: str, expected: tuple[str, str]) -> None:
+    assert _month_range(month) == expected

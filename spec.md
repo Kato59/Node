@@ -61,7 +61,7 @@ erDiagram
 
 `owner_id` = `actor_id`: чужий ресурс поводиться як неіснуючий (`404`). `amount` — витрата (TEXT/`Decimal`), валюта транзакції = валюта рахунку; `spent` бюджету = сума транзакцій категорії за місяць лише у валюті бюджету.
 
-**Ключові запити:** `spent` — `SELECT amount FROM "transaction" t JOIN account a ON a.id=t.account_id WHERE t.category_id=? AND substr(t.date,1,7)=? AND a.currency=?` (сума в `Decimal`); бюджет — `INSERT … ON CONFLICT(category_id, month) DO UPDATE`; `POST /transactions` — `BEGIN IMMEDIATE` → перевірка `idempotency_key` → `INSERT transaction` → `INSERT idempotency_key` → `COMMIT`.
+**Ключові запити:** `spent` — `SELECT amount FROM "transaction" t JOIN account a ON a.id=t.account_id WHERE t.category_id=? AND t.date>=? AND t.date<? AND a.currency=?` — місяць як напіввідкритий діапазон дат `[YYYY-MM-01, перше число наступного місяця)`, щоб працював індекс `(category_id, date)` (не `substr(date,1,7)`, який сканує всю історію категорії); сума в `Decimal`; бюджет — `INSERT … ON CONFLICT(category_id, month) DO UPDATE`; `POST /transactions` — `BEGIN IMMEDIATE` → перевірка `idempotency_key` → `INSERT transaction` → `INSERT idempotency_key` → `COMMIT`.
 
 ## Ключові сценарії (HTTP API)
 
