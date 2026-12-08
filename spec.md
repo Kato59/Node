@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 - `api → domain → ports`; `domain` не імпортує FastAPI/`sqlite3`; SQL і БД-транзакції — **лише** в `storage`; `api` не звертається до `storage` (репозиторії збираються один раз у `create_app`, видаються через `Depends`).
-- Контекст запиту: middleware бере `bp_id` з `X-Request-ID` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`), кладе в `contextvars`, повертає `X-Request-ID`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
+- Контекст запиту: middleware бере `bp_id` з `X-Business-Process-Id` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`; виняток — `/health` і `/docs`), кладе в `contextvars`, повертає `X-Business-Process-Id`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
 - Один глобальний обробник помилок (`exception_handler`) мапить доменні винятки на HTTP; `try/except` у роутерах/сервісах заборонені (крім ретраїв у `storage`).
 
 ## Модель даних (Етап Б)
@@ -74,7 +74,7 @@ erDiagram
 
 ## Сценарії помилок
 
-Тіло: `{"error": {"code", "message", "bp_id"}}`. `NotFound → 404`, `Conflict → 409`, `ValidationError`/невалідний DTO → `422`, немає `X-Actor-Id` → `401`, `StorageUnavailable → 503` + `Retry-After: 1`, інше → `500` без stack trace (stack trace — лише в лог з `bp_id`).
+Тіло: `{"error": {"code", "message", "bp_id"}}`. `NotFound → 404`, `Conflict → 409`, `ValidationError`/невалідний DTO → `422`, немає `Idempotency-Key` → `400`, немає `X-Actor-Id` → `401`, `StorageUnavailable → 503` + `Retry-After: 1`, інше → `500` без stack trace (stack trace — лише в лог з `bp_id`).
 **Збої БД (Етап Б):** на старті `SELECT 1`; збій → процес завершується з ненульовим кодом (fail-fast). `database is locked/busy` → ретрай усієї БД-транзакції до 3 спроб (50/100/200 мс, кожна логується), далі `503`. `IntegrityError` не ретраїться → `409`/`422`. Збій БД під час роботи → `503`, процес живий.
 
 ## Критерії прийняття
@@ -82,7 +82,7 @@ erDiagram
 **Етап А (статика):**
 - [ ] Усі ендпоінти зі сценаріїв 1–5 працюють на in-memory репозиторіях без БД; `pytest` через `TestClient` покриває сценарії 1–4 і помилки `401/404/409/422`.
 - [ ] Повтор `POST /transactions` з тим самим `Idempotency-Key` не створює дубль (тест).
-- [ ] Кожна відповідь має `X-Request-ID`; кожен рядок логу запиту містить той самий `bp_id` (тест через `caplog`).
+- [ ] Кожна відповідь має `X-Business-Process-Id`; кожен JSON-рядок логу запиту (api, domain, storage) містить той самий `bp_id` (тест).
 
 **Етап Б (SQLite):**
 - [ ] SQLite-репозиторії реалізують ті самі порти; ті самі API-тести зелені на SQLite; SQL присутній лише в `src/fintrack/storage/`.
