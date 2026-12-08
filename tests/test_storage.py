@@ -1,50 +1,200 @@
-"""SQLite storage: schema matches the ER model and spending is aggregated per month."""
+"""SQLite storage (stage B): schema, spending, fail-fast, rollback, retries, error mapping."""
 
+import os
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
+from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from fintrack.storage.sqlite import SqliteSpendingReader, connect, init_schema
+from fintrack.api.app import create_app
+from fintrack.domain.errors import ConflictError, StorageUnavailableError, ValidationError
+from fintrack.domain.models import IdempotencyRecord
+from fintrack.domain.services import (
+    AccountService,
+    CategoryService,
+    NewTransaction,
+    TransactionService,
+)
+from fintrack.storage.sqlite import (
+    RetryPolicy,
+    SqliteDatabase,
+    SqliteIdempotencyStore,
+    StorageStartupError,
+)
+from tests.conftest import LogLines
+
+DAY = date(2026, 12, 8)
 
 
 @pytest.fixture
-def conn() -> Iterator[sqlite3.Connection]:
-    connection = connect(":memory:")
-    init_schema(connection)
-    yield connection
-    connection.close()
+def db(tmp_path: Path) -> SqliteDatabase:
+    return SqliteDatabase.open(str(tmp_path / "fintrack.db"), retry=RetryPolicy(delays=(0, 0, 0)))
 
 
-def test_schema_has_er_tables(conn: sqlite3.Connection) -> None:
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+@pytest.fixture
+def locked(db: SqliteDatabase) -> Iterator[sqlite3.Connection]:
+    """Another writer holding the write lock, as a concurrent process would."""
+    other = sqlite3.connect(db.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    db.busy_timeout = 0
+    yield other
+    other.rollback()
+    other.close()
 
-    assert {"account", "category", "transaction", "budget"} <= tables
+
+def _seed(db: SqliteDatabase) -> NewTransaction:
+    account = AccountService(db.unit_of_work, "alice").create("Main", "UAH")
+    category = CategoryService(db.unit_of_work, "alice").create("Food")
+    return NewTransaction(account.id, category.id, Decimal("10.10"), DAY)
 
 
-def test_total_spent_sums_only_matching_month(conn: sqlite3.Connection) -> None:
-    conn.execute("INSERT INTO account (id, name, currency) VALUES (1, 'Main', 'UAH')")
-    conn.execute("INSERT INTO category (id, name) VALUES (1, 'Food')")
-    conn.executemany(
-        'INSERT INTO "transaction" (account_id, category_id, amount, date) VALUES (1, 1, ?, ?)',
-        [("10.10", "2026-12-01"), ("0.20", "2026-12-31"), ("99.00", "2026-11-30")],
+def test_startup_configures_wal_fk_and_schema(db: SqliteDatabase) -> None:
+    conn = db.connect()
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    assert {"account", "category", "transaction", "budget", "idempotency_key"} <= tables
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert db.ping()
+
+
+def test_startup_fails_fast_on_bad_path(tmp_path: Path) -> None:
+    with pytest.raises(StorageStartupError):
+        SqliteDatabase.open(str(tmp_path / "missing-dir" / "x.db"))
+
+
+def test_app_process_exits_when_db_unavailable(tmp_path: Path) -> None:
+    env = {**os.environ, "FINTRACK_DB_PATH": str(tmp_path / "missing-dir" / "x.db")}
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import fintrack.main"], env=env, capture_output=True, text=True
     )
 
-    assert SqliteSpendingReader(conn).total_spent(1, "2026-12", "UAH") == Decimal("10.30")
+    assert proc.returncode != 0
+    assert "StorageStartupError" in proc.stderr
 
 
-def test_total_spent_ignores_other_currencies(conn: sqlite3.Connection) -> None:
-    conn.executemany(
-        "INSERT INTO account (id, name, currency) VALUES (?, ?, ?)",
-        [(1, "Main", "UAH"), (2, "Travel", "USD")],
+def test_total_spent_by_month_and_currency(db: SqliteDatabase) -> None:
+    command = _seed(db)
+    usd = AccountService(db.unit_of_work, "alice").create("Travel", "USD")
+    service = TransactionService(db.unit_of_work, "alice")
+    for key, account, amount, day in [
+        ("a", command.account_id, "10.10", DAY),
+        ("b", command.account_id, "0.20", date(2026, 12, 31)),
+        ("c", command.account_id, "99", date(2026, 11, 30)),
+        ("d", usd.id, "7", DAY),
+    ]:
+        service.create(NewTransaction(account, command.category_id, Decimal(amount), day), key)
+
+    with db.unit_of_work() as uow:
+        assert uow.transactions.total_spent(command.category_id, "2026-12", "UAH") == Decimal(
+            "10.30"
+        )
+        assert uow.transactions.total_spent(command.category_id, "2026-12", "USD") == Decimal(7)
+
+
+def test_failed_unit_of_work_rolls_back_transaction_and_key(
+    db: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = _seed(db)
+
+    def broken_save(self: SqliteIdempotencyStore, record: IdempotencyRecord) -> None:
+        raise RuntimeError("crash between the two inserts")
+
+    monkeypatch.setattr(SqliteIdempotencyStore, "save", broken_save)
+    with pytest.raises(RuntimeError):
+        TransactionService(db.unit_of_work, "alice").create(command, "key")
+    monkeypatch.undo()
+
+    conn = db.connect()
+    assert conn.execute('SELECT count(*) FROM "transaction"').fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM idempotency_key").fetchone()[0] == 0
+
+
+def test_idempotent_replay_survives_reconnect(db: SqliteDatabase) -> None:
+    command = _seed(db)
+    first = TransactionService(db.unit_of_work, "alice").create(command, "key")
+
+    reopened = SqliteDatabase.open(db.path)
+    replay = TransactionService(reopened.unit_of_work, "alice").create(command, "key")
+
+    assert replay == first
+
+
+def test_unique_violation_maps_to_conflict(db: SqliteDatabase) -> None:
+    with db.unit_of_work() as uow:
+        uow.categories.add("alice", "Food")
+        with pytest.raises(ConflictError):
+            uow.categories.add("alice", "Food")
+
+
+def test_foreign_key_violation_maps_to_validation(db: SqliteDatabase) -> None:
+    with pytest.raises(ValidationError), db.unit_of_work() as uow:
+        uow.transactions.add(404, 404, Decimal(1), DAY, "")
+
+
+def test_locked_db_retries_then_unavailable(
+    db: SqliteDatabase, locked: sqlite3.Connection, log_lines: LogLines
+) -> None:
+    sleeps: list[float] = []
+    db.retry = RetryPolicy(delays=(0.05, 0.1, 0.2), sleep=sleeps.append)
+
+    with pytest.raises(StorageUnavailableError), db.unit_of_work():
+        pass
+
+    assert sleeps == [0.05, 0.1, 0.2]
+    retries = [line for line in log_lines() if line["msg"] == "db busy, retrying"]
+    assert [line["attempt"] for line in retries] == [1, 2, 3]
+
+
+def test_retry_succeeds_when_lock_released(db: SqliteDatabase, locked: sqlite3.Connection) -> None:
+    db.retry = RetryPolicy(delays=(0, 0, 0), sleep=lambda _: locked.rollback())
+
+    with db.unit_of_work() as uow:
+        assert uow.accounts.list_by_owner("alice") == []
+
+
+def test_api_returns_503_with_retry_after_and_logs_bp_id(
+    db: SqliteDatabase, locked: sqlite3.Connection, log_lines: LogLines
+) -> None:
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+
+    response = client.get(
+        "/accounts", headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-503"}
     )
-    conn.execute("INSERT INTO category (id, name) VALUES (1, 'Food')")
-    conn.executemany(
-        'INSERT INTO "transaction" (account_id, category_id, amount, date) VALUES (?, 1, ?, ?)',
-        [(1, "100.00", "2026-12-05"), (2, "7.00", "2026-12-05")],
-    )
-    reader = SqliteSpendingReader(conn)
 
-    assert reader.total_spent(1, "2026-12", "UAH") == Decimal("100.00")
-    assert reader.total_spent(1, "2026-12", "USD") == Decimal("7.00")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    assert response.json()["error"] == {
+        "code": "storage_unavailable",
+        "message": "Storage is temporarily unavailable",
+        "bp_id": "bp-503",
+    }
+    db_lines = [line for line in log_lines() if line["logger"] == "fintrack.storage.sqlite"]
+    assert len([line for line in db_lines if line["msg"] == "db busy, retrying"]) == 3
+    assert {line["bp_id"] for line in db_lines} == {"bp-503"}
+
+
+def test_db_operations_logged_with_bp_id(db: SqliteDatabase, log_lines: LogLines) -> None:
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+
+    client.post(
+        "/accounts",
+        json={"name": "Main", "currency": "UAH"},
+        headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-db"},
+    )
+
+    ops = [
+        (line["op"], line["rows"], line["bp_id"]) for line in log_lines() if line["msg"] == "db op"
+    ]
+    assert ops == [("begin", 0, "bp-db"), ("accounts.add", 1, "bp-db"), ("commit", 0, "bp-db")]
+
+
+def test_health_reports_unavailable_db(tmp_path: Path) -> None:
+    assert not SqliteDatabase(str(tmp_path / "missing-dir" / "x.db")).ping()

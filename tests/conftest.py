@@ -3,12 +3,19 @@
 import io
 import json
 import logging
+import os
+import tempfile
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 
 from fintrack.logs import LOGGER_NAME, configure_logging
+
+# Importing fintrack.main opens the DB: keep it out of the working tree during tests.
+os.environ.setdefault(
+    "FINTRACK_DB_PATH", os.path.join(tempfile.mkdtemp(prefix="fintrack-"), "test.db")
+)
 
 LogLines = Callable[[], list[dict[str, Any]]]
 

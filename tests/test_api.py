@@ -1,5 +1,6 @@
 """HTTP API on the in-memory store (spec.md, stage A): every endpoint, isolation, idempotency."""
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,15 +8,21 @@ from fastapi.testclient import TestClient
 
 from fintrack.api.app import create_app
 from fintrack.storage.memory import InMemoryStore
+from fintrack.storage.sqlite import SqliteDatabase
 from tests.conftest import LogLines
 
 ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
 
 
-@pytest.fixture
-def client() -> TestClient:
-    store = InMemoryStore()
+@pytest.fixture(params=["memory", "sqlite"])
+def client(request: pytest.FixtureRequest, tmp_path: Path) -> TestClient:
+    """Every API scenario runs against both stage A (memory) and stage B (SQLite) storage."""
+    store: InMemoryStore | SqliteDatabase = (
+        InMemoryStore()
+        if request.param == "memory"
+        else SqliteDatabase.open(str(tmp_path / "t.db"))
+    )
     return TestClient(create_app(health_probe=store, uow_factory=store.unit_of_work))
 
 

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from fintrack.api.app import create_app
 from fintrack.storage.memory import InMemoryStore
-from fintrack.storage.sqlite import SqliteHealthProbe
+from fintrack.storage.sqlite import SqliteDatabase
 
 pytestmark = pytest.mark.smoke
 
@@ -28,7 +28,7 @@ def test_package_imports(module: str) -> None:
 def test_health_ok() -> None:
     client = TestClient(
         create_app(
-            health_probe=SqliteHealthProbe(":memory:"), uow_factory=InMemoryStore().unit_of_work
+            health_probe=SqliteDatabase(":memory:"), uow_factory=InMemoryStore().unit_of_work
         )
     )
 
