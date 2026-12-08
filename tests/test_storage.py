@@ -73,11 +73,45 @@ def test_app_process_exits_when_db_unavailable(tmp_path: Path) -> None:
     env = {**os.environ, "FINTRACK_DB_PATH": str(tmp_path / "missing-dir" / "x.db")}
 
     proc = subprocess.run(
-        [sys.executable, "-c", "import fintrack.main"], env=env, capture_output=True, text=True
+        [sys.executable, "-c", "from fintrack.main import app"],
+        env=env,
+        capture_output=True,
+        text=True,
     )
 
     assert proc.returncode != 0
     assert "StorageStartupError" in proc.stderr
+
+
+def test_importing_main_has_no_side_effects(tmp_path: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "FINTRACK_DB_PATH"}
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import fintrack.main"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert list(tmp_path.iterdir()) == []  # no fintrack.db, -wal or -shm in the CWD
+    assert proc.stdout == proc.stderr == ""  # no logging configured either
+
+
+def test_lazy_app_opens_db_from_env(tmp_path: Path) -> None:
+    env = {**os.environ, "FINTRACK_DB_PATH": str(tmp_path / "lazy.db")}
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "from fintrack.main import app; print(app.title)"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines()[-1] == "FinTrack"
+    assert (tmp_path / "lazy.db").exists()
 
 
 def test_total_spent_by_month_and_currency(db: SqliteDatabase) -> None:
