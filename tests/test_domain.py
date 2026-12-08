@@ -1,11 +1,12 @@
 """Domain rules: budget recalculation signals overspending without blocking."""
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from fintrack.domain.models import Account, Budget
-from fintrack.domain.services import BudgetService
+from fintrack.domain.models import Account, Budget, Category, Transaction, month_of
+from fintrack.domain.services import NewTransaction, budget_status
 
 
 class _FakeSpending:
@@ -23,7 +24,7 @@ def _budget(limit: str = "100.00") -> Budget:
 
 
 def test_budget_within_limit() -> None:
-    status = BudgetService(_FakeSpending(Decimal("40.50"))).status(_budget())
+    status = budget_status(_budget(), _FakeSpending(Decimal("40.50")))
 
     assert status.remaining == Decimal("59.50")
     assert not status.over_budget
@@ -32,13 +33,13 @@ def test_budget_within_limit() -> None:
 def test_budget_queries_spending_in_budget_currency() -> None:
     spending = _FakeSpending(Decimal(0))
 
-    BudgetService(spending).status(_budget())
+    budget_status(_budget(), spending)
 
     assert spending.calls == [(1, "2026-12", "UAH")]
 
 
 def test_budget_over_limit_is_signalled() -> None:
-    status = BudgetService(_FakeSpending(Decimal("120.00"))).status(_budget())
+    status = budget_status(_budget(), _FakeSpending(Decimal("120.00")))
 
     assert status.over_budget
     assert status.remaining == Decimal("-20.00")
@@ -47,10 +48,37 @@ def test_budget_over_limit_is_signalled() -> None:
 @pytest.mark.parametrize("currency", ["uah", "UA", "EURO"])
 def test_invalid_currency_rejected(currency: str) -> None:
     with pytest.raises(ValueError, match="ISO 4217"):
-        Account(id=1, name="Main", currency=currency)
+        Account(id=1, owner_id="alice", name="Main", currency=currency)
 
 
 @pytest.mark.parametrize("month", ["2026-13", "2026-1", "26-12"])
 def test_invalid_month_rejected(month: str) -> None:
     with pytest.raises(ValueError, match="YYYY-MM"):
         Budget(id=1, category_id=1, month=month, limit_amount=Decimal(1), currency="UAH")
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity"])
+def test_transaction_amount_must_be_positive(amount: str) -> None:
+    with pytest.raises(ValueError, match="positive"):
+        Transaction(id=1, account_id=1, category_id=1, amount=Decimal(amount), date=date.today())
+
+
+def test_blank_name_rejected() -> None:
+    with pytest.raises(ValueError, match="blank"):
+        Category(id=1, owner_id="alice", name="  ")
+
+
+def test_month_of_date() -> None:
+    assert month_of(date(2026, 3, 9)) == "2026-03"
+
+
+def test_fingerprint_ignores_amount_scale_but_not_values() -> None:
+    base = NewTransaction(1, 2, Decimal("10.0"), date(2026, 12, 1), "x")
+
+    assert (
+        base.fingerprint() == NewTransaction(1, 2, Decimal("10.00"), base.date, "x").fingerprint()
+    )
+    assert (
+        base.fingerprint() != NewTransaction(1, 2, Decimal("10.01"), base.date, "x").fingerprint()
+    )
+    assert base.fingerprint() != NewTransaction(1, 2, Decimal("10"), base.date, "y").fingerprint()
