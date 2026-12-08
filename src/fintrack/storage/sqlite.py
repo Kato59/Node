@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from types import TracebackType
 from typing import Any
 
@@ -464,7 +465,7 @@ class SqliteDatabase:
         """Open, configure and verify the database; raise ``StorageStartupError`` on failure."""
         db = cls(path, busy_timeout=busy_timeout, retry=retry)
         try:
-            conn = db.connect()
+            conn = db.connect(create=True)
             try:
                 journal = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
                 conn.executescript(SCHEMA)
@@ -477,9 +478,17 @@ class SqliteDatabase:
         logger.info("db ready", extra={"path": path, "journal_mode": journal})
         return db
 
-    def connect(self) -> sqlite3.Connection:
+    def connect(self, *, create: bool = False) -> sqlite3.Connection:
+        """Connect to the database; only startup (``create=True``) may create the file.
+
+        Runtime connections use ``mode=rw``: if the file disappears while the app runs,
+        requests and ``/health`` fail (503) instead of silently starting an empty database.
+        """
+        target, uri = self.path, False
+        if not create and self.path != ":memory:" and not self.path.startswith("file:"):
+            target, uri = f"{Path(self.path).absolute().as_uri()}?mode=rw", True
         # isolation_level=None: no implicit transactions; the unit of work issues BEGIN itself.
-        conn = sqlite3.connect(self.path, timeout=self.busy_timeout, isolation_level=None)
+        conn = sqlite3.connect(target, timeout=self.busy_timeout, isolation_level=None, uri=uri)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn

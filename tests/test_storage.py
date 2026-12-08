@@ -232,3 +232,19 @@ def test_db_operations_logged_with_bp_id(db: SqliteDatabase, log_lines: LogLines
 
 def test_health_reports_unavailable_db(tmp_path: Path) -> None:
     assert not SqliteDatabase(str(tmp_path / "missing-dir" / "x.db")).ping()
+
+
+def test_db_file_lost_at_runtime_gives_503_and_is_not_recreated(db: SqliteDatabase) -> None:
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+    headers = {"X-Actor-Id": "alice"}
+    assert client.post("/accounts", json={"name": "A", "currency": "UAH"}, headers=headers)
+    for suffix in ("", "-wal", "-shm"):
+        Path(db.path + suffix).unlink(missing_ok=True)
+
+    health = client.get("/health")
+    response = client.post("/accounts", json={"name": "B", "currency": "UAH"}, headers=headers)
+
+    assert health.status_code == 503
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    assert not Path(db.path).exists()  # no silent empty database
