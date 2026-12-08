@@ -17,6 +17,7 @@ from fintrack.domain.errors import ConflictError, StorageUnavailableError, Valid
 from fintrack.domain.models import IdempotencyRecord
 from fintrack.domain.services import (
     AccountService,
+    BudgetService,
     CategoryService,
     NewTransaction,
     TransactionService,
@@ -272,3 +273,44 @@ def test_spent_query_uses_category_date_index_range(db: SqliteDatabase) -> None:
 )
 def test_month_range_is_half_open(month: str, expected: tuple[str, str]) -> None:
     assert _month_range(month) == expected
+
+
+@pytest.mark.parametrize("url", ["/accounts", "/categories", "/transactions", "/budgets"])
+def test_list_endpoints_have_no_n_plus_1(
+    db: SqliteDatabase, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """The SQL statement count of a list request does not grow with the number of rows."""
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+    statements: list[str] = []
+    connect = SqliteDatabase.connect
+
+    def traced(self: SqliteDatabase, *, create: bool = False) -> sqlite3.Connection:
+        conn = connect(self, create=create)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(SqliteDatabase, "connect", traced)
+
+    def seed_and_count(n: int) -> int:
+        for i in range(n):
+            command = _seed_named(db, f"{n}-{i}")
+            TransactionService(db.unit_of_work, "alice").create(command, f"{n}-{i}")
+            BudgetService(db.unit_of_work, "alice").set(
+                command.category_id, f"2026-{i % 12 + 1:02d}", Decimal(50), "UAH"
+            )
+        statements.clear()
+        response = client.get(url, headers={"X-Actor-Id": "alice"})
+        assert response.status_code == 200
+        return len(statements)
+
+    one = seed_and_count(1)
+    many = seed_and_count(10)
+
+    assert len(client.get(url, headers={"X-Actor-Id": "alice"}).json()) == 11
+    assert many == one, statements
+
+
+def _seed_named(db: SqliteDatabase, suffix: str) -> NewTransaction:
+    account = AccountService(db.unit_of_work, "alice").create(f"Main {suffix}", "UAH")
+    category = CategoryService(db.unit_of_work, "alice").create(f"Food {suffix}")
+    return NewTransaction(account.id, category.id, Decimal("1"), DAY)

@@ -87,6 +87,7 @@ erDiagram
 - [ ] SQLite-репозиторії реалізують ті самі порти; ті самі API-тести зелені на SQLite; SQL присутній лише в `src/fintrack/storage/`.
 - [ ] Старт з недоступною БД завершується помилкою (тест); симульований `database is locked` → 3 ретраї, далі `503` + `Retry-After` (тест).
 - [ ] Створення транзакції і запис ключа ідемпотентності атомарні (тест відкату).
+- [ ] Без N+1: кожен список (`GET /accounts|/categories|/transactions|/budgets`) — один `SELECT`; кількість SQL-операторів не залежить від кількості рядків (тест).
 - [ ] ADR-0003 (SQLite + сирий SQL), ADR-0004 (контекст через `contextvars`); `python scripts/check.py check` (ruff, `mypy --strict`, pytest) зелений.
 
 ## Out of Scope
