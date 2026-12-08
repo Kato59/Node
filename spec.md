@@ -54,8 +54,7 @@ erDiagram
         string actor_id PK
         string key PK
         string request_hash
-        int status_code
-        string response_body
+        string response_body "JSON snapshot of TransactionResult"
         datetime created_at
     }
 ```
@@ -74,8 +73,8 @@ erDiagram
 
 ## Сценарії помилок
 
-Тіло: `{"error": {"code", "message", "bp_id"}}`. `NotFound → 404`, `Conflict → 409`, `ValidationError`/невалідний DTO → `422`, немає `Idempotency-Key` → `400`, немає `X-Actor-Id` → `401`, `StorageUnavailable → 503` + `Retry-After: 1`, інше → `500` без stack trace (stack trace — лише в лог з `bp_id`).
-**Збої БД (Етап Б):** на старті `SELECT 1`; збій → процес завершується з ненульовим кодом (fail-fast). `database is locked/busy` → ретрай усієї БД-транзакції до 3 спроб (50/100/200 мс, кожна логується), далі `503`. `IntegrityError` не ретраїться → `409`/`422`. Збій БД під час роботи → `503`, процес живий.
+Тіло: `{"error": {"code", "message", "bp_id"}}`. `NotFoundError → 404`, `ConflictError → 409`, `ValidationError`/`IdempotencyKeyReusedError`/невалідний DTO → `422`, немає `Idempotency-Key` → `400`, немає `X-Actor-Id` → `401`, `StorageUnavailableError → 503` + `Retry-After: 1`, інше → `500` без stack trace (stack trace — лише в лог з `bp_id`).
+**Збої БД (Етап Б):** на старті `SELECT 1`; збій → процес завершується з ненульовим кодом (fail-fast). `database is locked/busy` → 3 ретраї оператора (на практиці `BEGIN IMMEDIATE`; 50/100/200 мс, кожен логується), далі `503`. `IntegrityError` не ретраїться → `409`/`422`. Збій БД під час роботи → `503`, процес живий.
 
 ## Критерії прийняття
 
@@ -88,7 +87,7 @@ erDiagram
 - [ ] SQLite-репозиторії реалізують ті самі порти; ті самі API-тести зелені на SQLite; SQL присутній лише в `src/fintrack/storage/`.
 - [ ] Старт з недоступною БД завершується помилкою (тест); симульований `database is locked` → 3 ретраї, далі `503` + `Retry-After` (тест).
 - [ ] Створення транзакції і запис ключа ідемпотентності атомарні (тест відкату).
-- [ ] ADR-0003 (SQLite + сирий SQL, контекст через `contextvars`); `python scripts/check.py check` (ruff, `mypy --strict`, pytest) зелений.
+- [ ] ADR-0003 (SQLite + сирий SQL), ADR-0004 (контекст через `contextvars`); `python scripts/check.py check` (ruff, `mypy --strict`, pytest) зелений.
 
 ## Out of Scope
 
