@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fintrack.api.app import create_app
+from fintrack.storage.memory import InMemoryStore
 from fintrack.storage.sqlite import SqliteHealthProbe
 
 pytestmark = pytest.mark.smoke
@@ -25,7 +26,11 @@ def test_package_imports(module: str) -> None:
 
 
 def test_health_ok() -> None:
-    client = TestClient(create_app(health_probe=SqliteHealthProbe(":memory:")))
+    client = TestClient(
+        create_app(
+            health_probe=SqliteHealthProbe(":memory:"), uow_factory=InMemoryStore().unit_of_work
+        )
+    )
 
     response = client.get("/health")
 
@@ -34,7 +39,9 @@ def test_health_ok() -> None:
 
 
 def test_health_unavailable_when_storage_down() -> None:
-    client = TestClient(create_app(health_probe=_DownProbe()))
+    client = TestClient(
+        create_app(health_probe=_DownProbe(), uow_factory=InMemoryStore().unit_of_work)
+    )
 
     response = client.get("/health")
 

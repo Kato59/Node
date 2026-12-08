@@ -18,6 +18,7 @@ from fintrack.domain.errors import (
     StorageUnavailableError,
     ValidationError,
 )
+from fintrack.storage.memory import InMemoryStore
 from tests.conftest import LogLines
 
 ACTOR = {"X-Actor-Id": "alice"}
@@ -33,7 +34,7 @@ class _Body(BaseModel):
 
 
 def _app() -> FastAPI:
-    app = create_app(health_probe=_UpProbe())
+    app = create_app(health_probe=_UpProbe(), uow_factory=InMemoryStore().unit_of_work)
     domain_logger = logging.getLogger("fintrack.domain.fake")
     storage_logger = logging.getLogger("fintrack.storage.fake")
 

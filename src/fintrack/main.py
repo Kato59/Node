@@ -2,16 +2,16 @@
 
 This is the only module allowed to import both ``fintrack.api`` and ``fintrack.storage``.
 Run with: ``uvicorn fintrack.main:app --reload``.
-"""
 
-import os
+Stage A (spec.md): the in-memory store backs every port; data lives for the process
+lifetime. Stage B replaces it with SQLite here, without touching api/domain.
+"""
 
 from fintrack.api.app import create_app
 from fintrack.logs import configure_logging
-from fintrack.storage.sqlite import SqliteHealthProbe
-
-DB_PATH = os.environ.get("FINTRACK_DB_PATH", "fintrack.db")
+from fintrack.storage.memory import InMemoryStore
 
 configure_logging()
 
-app = create_app(health_probe=SqliteHealthProbe(DB_PATH))
+store = InMemoryStore()
+app = create_app(health_probe=store, uow_factory=store.unit_of_work)

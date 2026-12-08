@@ -2,7 +2,7 @@
 
 Сервіс обліку особистих витрат і контролю місячних бюджетів за категоріями. Транзакція ніколи не блокується бюджетом: при перевищенні ліміту сервіс лише сигналізує `over_budget`.
 
-**Поточна ітерація (1):** каркас проєкту, інженерні стандарти, pre-commit хук. Повний CRUD, авторизація, фронтенд і банківські інтеграції не входять в обсяг (див. [`spec.md`](spec.md)).
+**Поточна ітерація (2), Етап А:** повний HTTP API (рахунки, категорії, транзакції з `Idempotency-Key`, місячні бюджети) на in-memory сховищі; Етап Б замінить його на SQLite. Обсяг і Out of Scope — у [`spec.md`](spec.md).
 
 ## Стек
 Python 3.12+ · FastAPI · Pydantic v2 · SQLite · Uvicorn
@@ -13,7 +13,9 @@ Python 3.12+ · FastAPI · Pydantic v2 · SQLite · Uvicorn
 src/fintrack/
 ├── api/        # FastAPI-роутери, Pydantic DTO, залежності (не імпортує storage)
 ├── domain/     # сутності, бізнес-правила, порти-Protocol (без FastAPI/Pydantic/SQLite)
-├── storage/    # SQLite: схема і реалізації портів домену
+├── storage/    # реалізації портів: memory.py (Етап А), sqlite.py (Етап Б)
+├── context.py  # bp_id / actor_id у contextvars
+├── logs.py     # JSON-логер із фільтром контексту
 └── main.py     # composition root: звʼязує storage з api; ASGI-застосунок `app`
 tests/          # smoke, доменні правила, storage, архітектурні межі шарів
 scripts/check.py  # кросплатформний раннер: setup | lint | test | check
@@ -38,8 +40,15 @@ python scripts/check.py check   # усі перевірки однією ком�
 .venv\Scripts\python -m uvicorn fintrack.main:app --reload    # Windows
 .venv/bin/python -m uvicorn fintrack.main:app --reload        # Linux / macOS
 ```
-`GET http://127.0.0.1:8000/health` → `200 {"status": "ok"}` (або `503 {"status": "unavailable"}`, якщо БД недоступна).
-Шлях до БД — змінна `FINTRACK_DB_PATH` (за замовчуванням `fintrack.db`). Документація API: `/docs`.
+`GET http://127.0.0.1:8000/health` → `200 {"status": "ok"}`. Документація API: `/docs`.
+Етап А зберігає дані в пам'яті процесу (зникають після перезапуску).
+
+Бізнес-ендпоінти вимагають заголовок `X-Actor-Id` (інакше `401`); `POST /transactions` — ще й `Idempotency-Key`.
+`X-Business-Process-Id` (або згенерований UUID4) повертається у відповіді й присутній у кожному JSON-рядку логу.
+
+```bash
+curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: application/json"      -d '{"name": "Main", "currency": "UAH"}'
+```
 
 ## Перевірки
 | Команда | Що робить |
