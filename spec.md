@@ -1,22 +1,23 @@
-# FinTrack — Specification (Iteration 1: Project Init)
+# FinTrack — Specification (Iteration 2: API + DB)
 
 **Мета:** сервіс обліку особистих витрат і контролю місячних бюджетів за категоріями.
-**Стек:** Python 3.12+, FastAPI, Pydantic v2, SQLite. **Ітерація 1:** лише каркас проєкту та інженерні стандарти.
+**Стек:** Python 3.12+, FastAPI, Pydantic v2, SQLite (`sqlite3`, сирий SQL). **Ітерація 2:** повний HTTP API — **Етап А** на in-memory сховищі, **Етап Б** — заміна на SQLite за тими самими портами.
 
 ## Компоненти та правила залежностей
 
 ```mermaid
 flowchart LR
-    API["api<br/>FastAPI routers, DTO"] --> DOMAIN["domain<br/>entities, services, ports (Protocol)"]
-    DOMAIN --> PORTS(["repository ports"])
-    STORAGE["storage<br/>SQLite repositories"] -. implements .-> PORTS
+    MW["api/middleware<br/>bp_id, actor_id → contextvars"] --> API["api<br/>routers, DTO, error handlers"]
+    API --> DOMAIN["domain<br/>services, access, exceptions, ports"]
+    MEM["storage/memory<br/>Етап А"] -. implements .-> DOMAIN
+    SQL["storage/sqlite<br/>Етап Б: SQL, транзакції, ретраї"] -. implements .-> DOMAIN
 ```
 
-- Потік викликів суворо однонаправлений: `api → domain → storage`.
-- `domain` не імпортує FastAPI чи SQLite; зі `storage` працює лише через протоколи, оголошені в `domain`.
-- `storage` не імпортує `api`; `api` не звертається до `storage` напряму (реалізації інʼєктуються через `Depends`).
+- `api → domain → ports`; `domain` не імпортує FastAPI/`sqlite3`; SQL і БД-транзакції — **лише** в `storage`; `api` не звертається до `storage` (репозиторії збираються один раз у `create_app`, видаються через `Depends`).
+- Контекст запиту: middleware бере `bp_id` з `X-Request-ID` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`), кладе в `contextvars`, повертає `X-Request-ID`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
+- Один глобальний обробник помилок (`exception_handler`) мапить доменні винятки на HTTP; `try/except` у роутерах/сервісах заборонені (крім ретраїв у `storage`).
 
-## Модель даних
+## Модель даних (Етап Б)
 
 ```mermaid
 erDiagram
@@ -25,47 +26,70 @@ erDiagram
     CATEGORY ||--o{ BUDGET : limits
     ACCOUNT {
         int id PK
+        string owner_id "= actor_id"
         string name
         string currency "ISO 4217"
     }
     CATEGORY {
         int id PK
-        string name UK
+        string owner_id
+        string name UK "unique per owner_id"
     }
     TRANSACTION {
         int id PK
         int account_id FK
         int category_id FK
-        decimal amount
+        decimal amount "> 0"
         date date
         string note
     }
     BUDGET {
         int id PK
         int category_id FK
-        string month "YYYY-MM"
-        decimal limit_amount
+        string month "YYYY-MM; UK with category_id"
+        decimal limit_amount ">= 0"
         string currency "ISO 4217"
+    }
+    IDEMPOTENCY_KEY {
+        string actor_id PK
+        string key PK
+        string request_hash
+        int status_code
+        string response_body
+        datetime created_at
     }
 ```
 
-Усі зв'язки 1:N; суми — `Decimal`, валюта — ISO-код; `BUDGET` унікальний за `(category_id, month)`. Валюта транзакції = валюта її `ACCOUNT`; у `spent` бюджету входять лише транзакції в `BUDGET.currency` (без конвертації).
+`owner_id` = `actor_id`: чужий ресурс поводиться як неіснуючий (`404`). `amount` — витрата (TEXT/`Decimal`), валюта транзакції = валюта рахунку; `spent` бюджету = сума транзакцій категорії за місяць лише у валюті бюджету.
 
-## Ключові сценарії
+**Ключові запити:** `spent` — `SELECT amount FROM "transaction" t JOIN account a ON a.id=t.account_id WHERE t.category_id=? AND substr(t.date,1,7)=? AND a.currency=?` (сума в `Decimal`); бюджет — `INSERT … ON CONFLICT(category_id, month) DO UPDATE`; `POST /transactions` — `BEGIN IMMEDIATE` → перевірка `idempotency_key` → `INSERT transaction` → `INSERT idempotency_key` → `COMMIT`.
 
-1. **Додавання транзакції** → фактичні витрати бюджету `(category, YYYY-MM дати)` перераховуються; якщо `spent > limit_amount`, відповідь містить сигнал `over_budget: true`. Транзакція **не блокується**.
-2. **Видалення транзакції** → витрати відповідного бюджету перераховуються; сигнал перевищення знімається, якщо `spent ≤ limit_amount`.
-3. **Health-check (ця ітерація)** → `GET /health` пінгує SQLite (`SELECT 1`): доступна → `200 {"status": "ok"}`, недоступна → `503 {"status": "unavailable"}`.
+## Ключові сценарії (HTTP API)
 
-## Критерії прийняття (DoD ітерації 1)
+1. `POST/GET /accounts`, `GET /accounts/{id}`; `POST/GET /categories` (дубль назви → `409`).
+2. `POST /transactions` (заголовок `Idempotency-Key` обов'язковий, інакше `400`) → `201` + транзакція + `budget_status` (`spent`, `remaining`, `over_budget` або `null`, якщо бюджету немає). Перевищення — сигнал, **не блокування**. Повтор із тим самим ключем і тілом → та сама відповідь без нового запису; той самий ключ з іншим тілом → `422`.
+3. `GET /transactions?account_id=&category_id=&month=`; `DELETE /transactions/{id}` → `200` + перерахований `budget_status` (`over_budget` знімається, якщо `spent ≤ limit`).
+4. `PUT /budgets/{category_id}/{month}` (upsert) → `200`; `GET /budgets?month=`; `GET /budgets/{category_id}/{month}/status`.
+5. `GET /health` → `200 {"status":"ok"}` / `503 {"status":"unavailable"}`.
 
-- [ ] `pyproject.toml`; пакет `src/fintrack/{api,domain,storage}`; середовище `pip` + `.venv` (або `uv`).
-- [ ] `GET /health` відповідає `200` (і `503`, якщо БД недоступна); застосунок стартує через `uvicorn`.
-- [ ] `ruff` (lint + format) і `mypy --strict` проходять без помилок.
-- [ ] git-хук `.githooks/pre-commit` увімкнено (`core.hooksPath`) і блокує брудний коміт; `python scripts/check.py check` зелений.
-- [ ] smoke-тест `pytest` зелений (поріг покриття не вимагається).
-- [ ] Conventional Commits описані в `standards/`.
+## Сценарії помилок
+
+Тіло: `{"error": {"code", "message", "bp_id"}}`. `NotFound → 404`, `Conflict → 409`, `ValidationError`/невалідний DTO → `422`, немає `X-Actor-Id` → `401`, `StorageUnavailable → 503` + `Retry-After: 1`, інше → `500` без stack trace (stack trace — лише в лог з `bp_id`).
+**Збої БД (Етап Б):** на старті `SELECT 1`; збій → процес завершується з ненульовим кодом (fail-fast). `database is locked/busy` → ретрай усієї БД-транзакції до 3 спроб (50/100/200 мс, кожна логується), далі `503`. `IntegrityError` не ретраїться → `409`/`422`. Збій БД під час роботи → `503`, процес живий.
+
+## Критерії прийняття
+
+**Етап А (статика):**
+- [ ] Усі ендпоінти зі сценаріїв 1–5 працюють на in-memory репозиторіях без БД; `pytest` через `TestClient` покриває сценарії 1–4 і помилки `401/404/409/422`.
+- [ ] Повтор `POST /transactions` з тим самим `Idempotency-Key` не створює дубль (тест).
+- [ ] Кожна відповідь має `X-Request-ID`; кожен рядок логу запиту містить той самий `bp_id` (тест через `caplog`).
+
+**Етап Б (SQLite):**
+- [ ] SQLite-репозиторії реалізують ті самі порти; ті самі API-тести зелені на SQLite; SQL присутній лише в `src/fintrack/storage/`.
+- [ ] Старт з недоступною БД завершується помилкою (тест); симульований `database is locked` → 3 ретраї, далі `503` + `Retry-After` (тест).
+- [ ] Створення транзакції і запис ключа ідемпотентності атомарні (тест відкату).
+- [ ] ADR-0003 (SQLite + сирий SQL, контекст через `contextvars`); `python scripts/check.py check` (ruff, `mypy --strict`, pytest) зелений.
 
 ## Out of Scope
 
-Авторизація; фронтенд; інтеграція з банками; повний CRUD Account/Category/Transaction/Budget (наступні ітерації); конвертація валют; CI (GitHub Actions); поріг покриття 80%; `CONTRIBUTING.md`.
+Справжня автентифікація (`X-Actor-Id` довіряється як є); доходи; PATCH/DELETE для рахунків, категорій і бюджетів; `Idempotency-Key` для інших ендпоінтів; TTL/очищення ключів ідемпотентності; конвертація валют; пагінація; міграції схеми (лише `CREATE TABLE IF NOT EXISTS`); PostgreSQL і пул з'єднань; фронтенд; CI; поріг покриття 80%.
