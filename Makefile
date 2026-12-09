@@ -2,7 +2,7 @@
 # On Windows without make, run: python scripts/check.py <target>
 PYTHON ?= python
 
-.PHONY: setup lint test check
+.PHONY: setup lint test check mutation
 
 setup:
 	$(PYTHON) scripts/check.py setup
@@ -16,3 +16,6 @@ test:
 check:
 	$(PYTHON) scripts/check.py check
 
+
+mutation:
+	$(PYTHON) scripts/check.py mutation

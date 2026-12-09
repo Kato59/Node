@@ -18,6 +18,10 @@ dist/
 *.db
 *.sqlite3
 
+# cosmic-ray mutation-testing sessions
+*.sqlite
+cosmic-ray.effective.toml
+
 # IDE / OS
 .idea/
 .vscode/
