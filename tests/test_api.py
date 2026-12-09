@@ -126,6 +126,18 @@ def test_spent_counts_only_budget_currency(seeded: TestClient) -> None:
     assert status["over_budget"] is False
 
 
+def test_spent_counts_only_budget_category(seeded: TestClient) -> None:
+    """Audit #1: same account, month and currency, other category — must not hit the budget."""
+    _post(seeded, "/categories", {"name": "Fun"})
+    _tx(seeded, "fun", "500", category=2)
+
+    food = _tx(seeded, "food", "10").json()["budget_status"]
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+
+    assert (food["spent"], food["remaining"], food["over_budget"]) == ("10", "90", False)
+    assert (status["spent"], status["remaining"], status["over_budget"]) == ("10", "90", False)
+
+
 def test_transaction_without_budget_has_null_status(seeded: TestClient) -> None:
     _post(seeded, "/categories", {"name": "Fun"})
 
