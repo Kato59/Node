@@ -115,6 +115,7 @@ erDiagram
 |---|---|---|
 | 1 | `spent` бюджету рахує транзакції **інших категорій** (зник фільтр `t.category_id = ?`): усі сценарії мали транзакції лише в категорії з бюджетом | `tests/test_api.py::test_spent_counts_only_budget_category` |
 | 2 | Місяць перестає бути напіввідкритим (`t.date < ?` → `<=` у `spent` і `GET /transactions?month=`): транзакція за **1-ше число наступного місяця** потрапляє в бюджет; тести мали дати лише всередині місяця | `tests/test_api.py::test_month_is_half_open_at_both_edges` |
+| 3 | `PUT /budgets/{category_id}/{month}` (upsert) не оновлює `currency` існуючого бюджету: відповідь, `GET /budgets` і `spent` лишаються в старій валюті; тести міняли лише `limit_amount` у тій самій валюті | `tests/test_api.py::test_budget_upsert_replaces_currency` |
 
 ## Out of Scope
 

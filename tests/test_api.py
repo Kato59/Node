@@ -251,6 +251,27 @@ def test_budgets(seeded: TestClient) -> None:
     assert seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()["remaining"] == "150"
 
 
+def test_budget_upsert_replaces_currency(seeded: TestClient) -> None:
+    """Audit #3: re-setting a budget in another currency switches currency and spent with it."""
+    _tx(seeded, "uah", "60")  # account 1, UAH
+    _tx(seeded, "usd", "30", account=2)  # account 2, USD
+
+    updated = seeded.put(
+        "/budgets/1/2026-12", json={"limit_amount": "50", "currency": "USD"}, headers=ALICE
+    )
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+
+    assert updated.json() == {
+        "id": 1,
+        "category_id": 1,
+        "month": "2026-12",
+        "limit_amount": "50",
+        "currency": "USD",
+    }
+    assert seeded.get("/budgets", headers=ALICE).json() == [updated.json()]
+    assert (status["currency"], status["spent"], status["remaining"]) == ("USD", "30", "20")
+
+
 @pytest.mark.parametrize(
     ("url", "body", "status_code"),
     [
