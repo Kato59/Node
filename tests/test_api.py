@@ -174,6 +174,23 @@ def test_list_transactions_with_filters(seeded: TestClient) -> None:
     assert seeded.get("/transactions?month=2026-13", headers=ALICE).status_code == 422
 
 
+def test_month_is_half_open_at_both_edges(seeded: TestClient) -> None:
+    """Audit #2: the first day of the next month (and last of the previous) is not in 2026-12."""
+    for key, amount, day in [
+        ("nov-30", "1", "2026-11-30"),
+        ("dec-01", "2", "2026-12-01"),
+        ("dec-31", "4", "2026-12-31"),
+        ("jan-01", "8", "2027-01-01"),
+    ]:
+        assert _tx(seeded, key, amount, date=day).status_code == 201
+
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+    december = seeded.get("/transactions?month=2026-12", headers=ALICE).json()
+
+    assert (status["spent"], status["remaining"]) == ("6", "94")
+    assert [tx["date"] for tx in december] == ["2026-12-01", "2026-12-31"]
+
+
 @pytest.mark.parametrize(
     ("amount", "account", "status_code"),
     [("0", 1, 422), ("-5", 1, 422), ("abc", 1, 422), ("10", 99, 404)],
