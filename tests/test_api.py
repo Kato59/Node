@@ -126,6 +126,18 @@ def test_spent_counts_only_budget_currency(seeded: TestClient) -> None:
     assert status["over_budget"] is False
 
 
+def test_spent_counts_only_budget_category(seeded: TestClient) -> None:
+    """Audit #1: same account, month and currency, other category — must not hit the budget."""
+    _post(seeded, "/categories", {"name": "Fun"})
+    _tx(seeded, "fun", "500", category=2)
+
+    food = _tx(seeded, "food", "10").json()["budget_status"]
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+
+    assert (food["spent"], food["remaining"], food["over_budget"]) == ("10", "90", False)
+    assert (status["spent"], status["remaining"], status["over_budget"]) == ("10", "90", False)
+
+
 def test_transaction_without_budget_has_null_status(seeded: TestClient) -> None:
     _post(seeded, "/categories", {"name": "Fun"})
 
@@ -160,6 +172,23 @@ def test_list_transactions_with_filters(seeded: TestClient) -> None:
     assert ids("?month=2026-12") == [1, 2]
     assert ids("?month=2026-11") == []
     assert seeded.get("/transactions?month=2026-13", headers=ALICE).status_code == 422
+
+
+def test_month_is_half_open_at_both_edges(seeded: TestClient) -> None:
+    """Audit #2: the first day of the next month (and last of the previous) is not in 2026-12."""
+    for key, amount, day in [
+        ("nov-30", "1", "2026-11-30"),
+        ("dec-01", "2", "2026-12-01"),
+        ("dec-31", "4", "2026-12-31"),
+        ("jan-01", "8", "2027-01-01"),
+    ]:
+        assert _tx(seeded, key, amount, date=day).status_code == 201
+
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+    december = seeded.get("/transactions?month=2026-12", headers=ALICE).json()
+
+    assert (status["spent"], status["remaining"]) == ("6", "94")
+    assert [tx["date"] for tx in december] == ["2026-12-01", "2026-12-31"]
 
 
 @pytest.mark.parametrize(
@@ -220,6 +249,27 @@ def test_budgets(seeded: TestClient) -> None:
     assert len(seeded.get("/budgets", headers=ALICE).json()) == 2
     assert seeded.get("/budgets?month=2026-12", headers=ALICE).json() == [updated.json()]
     assert seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()["remaining"] == "150"
+
+
+def test_budget_upsert_replaces_currency(seeded: TestClient) -> None:
+    """Audit #3: re-setting a budget in another currency switches currency and spent with it."""
+    _tx(seeded, "uah", "60")  # account 1, UAH
+    _tx(seeded, "usd", "30", account=2)  # account 2, USD
+
+    updated = seeded.put(
+        "/budgets/1/2026-12", json={"limit_amount": "50", "currency": "USD"}, headers=ALICE
+    )
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+
+    assert updated.json() == {
+        "id": 1,
+        "category_id": 1,
+        "month": "2026-12",
+        "limit_amount": "50",
+        "currency": "USD",
+    }
+    assert seeded.get("/budgets", headers=ALICE).json() == [updated.json()]
+    assert (status["currency"], status["spent"], status["remaining"]) == ("USD", "30", "20")
 
 
 @pytest.mark.parametrize(
