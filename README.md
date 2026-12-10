@@ -17,8 +17,8 @@ src/fintrack/
 ├── context.py  # bp_id / actor_id у contextvars
 ├── logs.py     # JSON-логер із фільтром контексту
 └── main.py     # composition root: звʼязує storage з api; ASGI-застосунок `app`
-tests/          # smoke, доменні правила, storage, архітектурні межі шарів
-scripts/check.py  # кросплатформний раннер: setup | lint | test | check
+tests/          # unit (models), інтеграційні (API + SQLite), E2E (uvicorn), архітектурні межі
+scripts/check.py  # кросплатформний раннер: setup | lint | test | check | mutation
 .githooks/      # pre-commit хук
 standards/      # інженерні стандарти (spec, ADR, DoD, перевірки/коміти)
 adr/            # архітектурні рішення (MADR)
@@ -33,7 +33,7 @@ ai/             # промпти, з якими створювався проє�
 python scripts/check.py setup   # .venv + pip install -e .[dev] + git config core.hooksPath .githooks
 python scripts/check.py check   # усі перевірки однією командою
 ```
-Якщо встановлено `make`: `make setup`, `make lint`, `make test`, `make check`.
+Якщо встановлено `make`: `make setup`, `make lint`, `make test`, `make check`, `make mutation`.
 
 ## Запуск
 ```powershell
@@ -54,8 +54,15 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 | Команда | Що робить |
 |---------|-----------|
 | `python scripts/check.py lint` | `ruff format --check`, `ruff check`, `mypy --strict` |
-| `python scripts/check.py test` | імпорт пакета, `pytest` |
+| `python scripts/check.py test` | імпорт пакета, `pytest` (unit + інтеграційні + E2E) зі звітом покриття, 100% line + branch для `domain/models.py` |
 | `python scripts/check.py check` | усе разом; те саме запускає pre-commit хук |
+| `python scripts/check.py mutation` | мутаційне тестування `cosmic-ray` для `domain/models.py` і `domain/services.py`; падає, якщо mutation score < 90% (не входить у `check`) |
+
+**E2E-тести** (`tests/test_e2e.py`, маркер `e2e`) піднімають окремий процес `uvicorn fintrack.main:app` на вільному порту з тимчасовим SQLite, чекають `GET /health = 200` і проганяють ключові сценарії через `httpx`; без Docker, працюють на Windows і Linux. Лише E2E: `.venv/Scripts/python -m pytest -m e2e`.
+
+**Покриття:** `test` друкує звіт `--cov=fintrack --cov-branch` (рядки, яких бракує). Жорсткий поріг — лише 100% для `domain/models.py`; загальне покриття — ratchet: не нижче за попередній прогін (spec.md, «Тестування»).
+
+**Мутації:** `make mutation` / `python scripts/check.py mutation` (кілька хвилин; тимчасово змінює файли під мутантом — не редагуйте код під час прогону). Результати й класифікація вижилих мутантів — [`docs/mutation-report.md`](docs/mutation-report.md).
 
 Деталі та правила Conventional Commits — у [`standards/checks.md`](standards/checks.md).
 
