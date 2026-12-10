@@ -1,10 +1,11 @@
 # Mutation testing (spec.md "Тестування", ADR-0005). Run: python scripts/check.py mutation
 [cosmic-ray]
-module-path = "src/fintrack/domain/models.py"
-timeout = 60.0
+module-path = ["src/fintrack/domain/models.py", "src/fintrack/domain/services.py"]
+timeout = 120.0  # per mutant; baseline of the API suite is ~20 s, headroom for slow runs
 excluded-modules = []
-# Unit tests of the module + domain-service tests that exercise it; `-x` stops at the first kill.
-test-command = "python -m pytest -x -q -p no:cacheprovider tests/test_models.py tests/test_domain.py"
+# Unit tests of models.py, domain tests, and API tests (memory + SQLite) that drive services.py;
+# `-x` stops at the first kill.
+test-command = "python -m pytest -x -q -p no:cacheprovider tests/test_models.py tests/test_domain.py tests/test_api.py"
 
 [cosmic-ray.distributor]
 name = "local"
