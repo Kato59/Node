@@ -68,7 +68,9 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
     env = {**os.environ, "FINTRACK_DB_PATH": str(db_path)}
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = 0
+    if sys.platform == "win32":  # narrowed by mypy, so `mypy --strict` also passes on Linux
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     cmd = [sys.executable, "-m", "uvicorn", "fintrack.main:app", "--host", "127.0.0.1"]
 
     with log.open("wb") as out:
