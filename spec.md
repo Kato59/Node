@@ -97,15 +97,15 @@ erDiagram
 | Unit | `src/fintrack/domain/models.py` (валідатори, `month_of`, інваріанти сутностей, `BudgetStatus.remaining`/`over_budget` із межею `spent ≤ limit`) | чисті функції, без I/O і моків |
 | Інтеграційні | API + доменні сервіси + SQLite-репозиторії | `TestClient` + ізольований тимчасовий файл SQLite на тест; схема — `SCHEMA` (`CREATE TABLE IF NOT EXISTS`) при `SqliteDatabase.open` |
 | E2E (`@pytest.mark.e2e`) | ключові сценарії 1–5 через реальний HTTP | session-фікстура: тимчасовий SQLite → окремий процес `uvicorn fintrack.main:app` на вільному порту → очікування `GET /health = 200` → `httpx` → зупинка процесу; без Docker, працює на Windows |
-| Мутаційне | `domain/models.py` | `cosmic-ray` (нативно на Windows; `mutmut` 3.x потребує `fork`) — ADR-0005 |
+| Мутаційне | `domain/models.py`, `domain/services.py` | `cosmic-ray` (нативно на Windows; `mutmut` 3.x потребує `fork`) — ADR-0005 |
 
 **Команди:** `make test` / `python scripts/check.py test` — усі рівні (unit + інтеграційні + E2E) + coverage; `make mutation` / `python scripts/check.py mutation` — мутаційне тестування окремо (не входить у `check`).
 
 **Критерії прийняття (Завдання 3):**
 - [ ] `domain/models.py` — 100% line + branch coverage (unit-тести).
-- [ ] Загальне покриття `src/fintrack` ≥ 80% (`--cov-fail-under=80`, branch-режим).
+- [ ] Загальне покриття `src/fintrack` (branch-режим, `--cov=fintrack --cov-branch`) — **ratchet**: не нижче за попередній прогін. Жорсткого абсолютного порогу (`--cov-fail-under`) немає: звіт друкується в кожному `check`, падіння покриття відносно попереднього прогону — блокер рев'ю.
 - [ ] Інтеграційні тести працюють на реальному SQLite (ізольований файл, схема на старті), E2E — на реальному процесі `uvicorn`; усе запускається однією командою `make test` / `python scripts/check.py test`.
-- [ ] Mutation score для `domain/models.py` ≥ 90%; кожен вижилий мутант описаний у `docs/mutation-report.md` з класифікацією: реальна прогалина / еквівалентний / прийнятний (з обґрунтуванням).
+- [ ] Mutation score для `domain/models.py` і `domain/services.py` ≥ 90%; кожен вижилий мутант описаний у `docs/mutation-report.md` з класифікацією: реальна прогалина / еквівалентний / прийнятний (з обґрунтуванням).
 - [ ] Аудит: топ-3 місця, де «зелені» тести не ловили реальні баги, задокументовані; для кожного — тест, що червоний на зламаному коді та зелений після виправлення.
 - [ ] ADR-0005 (вибір `cosmic-ray`); `python scripts/check.py check` зелений, тривалість ≤ ~60 с (без мутацій).
 
@@ -119,4 +119,4 @@ erDiagram
 
 ## Out of Scope
 
-Справжня автентифікація (`X-Actor-Id` довіряється як є); доходи; PATCH/DELETE для рахунків, категорій і бюджетів; `Idempotency-Key` для інших ендпоінтів; TTL/очищення ключів ідемпотентності; конвертація валют; пагінація; версійовані міграції схеми (лише `CREATE TABLE IF NOT EXISTS`); PostgreSQL і пул з'єднань; фронтенд; CI; Docker для тестового оточення; мутаційне тестування модулів поза `domain/models.py`.
+Справжня автентифікація (`X-Actor-Id` довіряється як є); доходи; PATCH/DELETE для рахунків, категорій і бюджетів; `Idempotency-Key` для інших ендпоінтів; TTL/очищення ключів ідемпотентності; конвертація валют; пагінація; версійовані міграції схеми (лише `CREATE TABLE IF NOT EXISTS`); PostgreSQL і пул з'єднань; фронтенд; CI; Docker для тестового оточення; мутаційне тестування модулів поза `domain/models.py` і `domain/services.py`.
