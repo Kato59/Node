@@ -233,6 +233,15 @@ def test_idempotency_key_reused_with_other_body_is_422(seeded: TestClient) -> No
     assert response.json()["error"]["code"] == "idempotency_key_reused"
 
 
+def test_idempotency_mismatch_is_inequality_not_ordering(seeded: TestClient) -> None:
+    """Both orders of the same two bodies: kills `!=` → `<`/`>` on the request hash."""
+    _tx(seeded, "first", "60")
+    _tx(seeded, "second", "61")
+
+    assert _tx(seeded, "first", "61").status_code == 422
+    assert _tx(seeded, "second", "60").status_code == 422
+
+
 # --- Budgets ----------------------------------------------------------------------------
 def test_budgets(seeded: TestClient) -> None:
     updated = seeded.put(
