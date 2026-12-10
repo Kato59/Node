@@ -13,6 +13,7 @@ from tests.conftest import LogLines
 
 ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
+AARON = {"X-Actor-Id": "aaron"}  # sorts before "alice"
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -232,6 +233,15 @@ def test_idempotency_key_reused_with_other_body_is_422(seeded: TestClient) -> No
     assert response.json()["error"]["code"] == "idempotency_key_reused"
 
 
+def test_idempotency_mismatch_is_inequality_not_ordering(seeded: TestClient) -> None:
+    """Both orders of the same two bodies: kills `!=` → `<`/`>` on the request hash."""
+    _tx(seeded, "first", "60")
+    _tx(seeded, "second", "61")
+
+    assert _tx(seeded, "first", "61").status_code == 422
+    assert _tx(seeded, "second", "60").status_code == 422
+
+
 # --- Budgets ----------------------------------------------------------------------------
 def test_budgets(seeded: TestClient) -> None:
     updated = seeded.put(
@@ -337,6 +347,35 @@ def test_foreign_resources_are_not_found(seeded: TestClient) -> None:
         == 404
     )
     assert len(seeded.get("/transactions", headers=ALICE).json()) == 1
+
+
+def test_owner_check_is_inequality_not_ordering(seeded: TestClient) -> None:
+    """An intruder whose id sorts *before* the owner's: kills `!=` → `<` in the owner checks.
+
+    ``"bob" > "alice"`` only rules out `!=` → `>`; ``"aaron" < "alice"`` rules out `<`.
+    Each check is hit on its own: aaron owns an account, so only the category is foreign.
+    """
+    _tx(seeded, "k", "10")
+    response = seeded.post("/accounts", json={"name": "Own", "currency": "UAH"}, headers=AARON)
+    own_account = response.json()["id"]
+
+    # _owned_account
+    assert seeded.get("/accounts/1", headers=AARON).status_code == 404
+    assert seeded.get("/transactions?account_id=1", headers=AARON).status_code == 404
+    # _owned_category (aaron's own account, alice's category)
+    assert seeded.get("/transactions?category_id=1", headers=AARON).status_code == 404
+    assert seeded.get("/budgets/1/2026-12/status", headers=AARON).status_code == 404
+    budget = {"limit_amount": "1", "currency": "UAH"}
+    assert seeded.put("/budgets/1/2026-12", json=budget, headers=AARON).status_code == 404
+    tx_body = {"account_id": own_account, "category_id": 1, "amount": "1", "date": "2026-12-08"}
+    headers = {**AARON, "Idempotency-Key": "k"}
+    assert seeded.post("/transactions", json=tx_body, headers=headers).status_code == 404
+    # TransactionService.delete
+    assert seeded.delete("/transactions/1", headers=AARON).status_code == 404
+
+    assert len(seeded.get("/transactions", headers=ALICE).json()) == 1
+    status = seeded.get("/budgets/1/2026-12/status", headers=ALICE).json()
+    assert (status["limit_amount"], status["spent"]) == ("100", "10")
 
 
 # --- Logging across layers --------------------------------------------------------------

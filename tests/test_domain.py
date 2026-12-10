@@ -1,12 +1,13 @@
 """Domain rules: budget recalculation signals overspending without blocking."""
 
+import dataclasses
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from fintrack.domain.models import Account, Budget, Category, Transaction, month_of
-from fintrack.domain.services import NewTransaction, budget_status
+from fintrack.domain.services import HealthService, HealthState, NewTransaction, budget_status
 
 
 class _FakeSpending:
@@ -82,3 +83,25 @@ def test_fingerprint_ignores_amount_scale_but_not_values() -> None:
         base.fingerprint() != NewTransaction(1, 2, Decimal("10.01"), base.date, "x").fingerprint()
     )
     assert base.fingerprint() != NewTransaction(1, 2, Decimal("10"), base.date, "y").fingerprint()
+
+
+def test_new_transaction_is_frozen_and_slotted() -> None:
+    """The fingerprint must describe the request as received: the command cannot change."""
+    command = NewTransaction(1, 2, Decimal("10"), date(2026, 12, 1))
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        command.amount = Decimal("11")  # type: ignore[misc]
+    assert not hasattr(command, "__dict__"), "slotted, like the domain entities"
+
+
+class _FakeProbe:
+    def __init__(self, alive: bool) -> None:
+        self.alive = alive
+
+    def ping(self) -> bool:
+        return self.alive
+
+
+@pytest.mark.parametrize(("alive", "state"), [(True, "ok"), (False, "unavailable")])
+def test_health_state_follows_probe(alive: bool, state: str) -> None:
+    assert HealthService(_FakeProbe(alive)).check() == HealthState(state)
