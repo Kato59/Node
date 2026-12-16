@@ -130,7 +130,7 @@ erDiagram
 
 Мутаційне тестування — поза CI (повільне; `make mutation` локально).
 
-**Політика мерджа (Branch Protection на `main`):** заборона прямого push у `main` (лише через PR); усі 4 jobs required; require branches up-to-date before merge; правила діють і для адміністраторів.
+**Політика мерджа (Branch Protection на `main`):** заборона прямого push у `main` (лише через PR); усі 4 jobs required; require branches up-to-date before merge.
 
 **Межі доступу:** раннер CI не має доступу до БД staging/prod (жодних секретів БД у CI; тести — на тимчасовому SQLite). Деплой — лише через API платформи (`flyctl deploy` з `FLY_API_TOKEN` у GitHub Secrets), **без SSH** з GitHub Actions на сервер.
 
@@ -139,8 +139,8 @@ erDiagram
 **`GET /version`:** публічний (у `PUBLIC_PATHS`, без `X-Actor-Id`, як `/health`). Відповідь `200`: `{"sha": "<GIT_SHA>", "version": "<fintrack.__version__>"}`. SHA вшивається в образ на збірці (`--build-arg GIT_SHA` → env); без env (локально) — `"unknown"`.
 
 **Міграції без простою:**
-- **DDL (структура):** нумеровані файли `migrations/NNNN_*.sql` + таблиця `schema_migrations`; застосовуються на старті контейнера в самому образі (`SqliteDatabase.open`, однаковий механізм для staging і prod), кожна — у транзакції, лише ще не застосовані, **до** прийому трафіку: `/health = 200` лише після успішних міграцій; збій міграції → fail-fast, старий інстанс продовжує обслуговувати. Міграції — expand/contract (зворотно сумісні з попередньою версією коду).
-- **Окремі кроки (не на старті):** створення індексів, оновлення даних і seed — окремі CLI-команди (`python -m fintrack.ops indexes|data|seed`), запуск вручну/окремим job. Seed **ніколи** не запускається автоматично разом зі схемою. Існуючі індекси (`account_owner`, `transaction_category_date`) виносяться з DDL у крок `indexes`.
+- **DDL (структура):** нумеровані файли `src/fintrack/migrations/NNNN_*.sql` (усередині пакета, щоб потрапити у wheel і образ) + таблиця `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`; застосовуються на старті контейнера в самому образі (`SqliteDatabase.open`, однаковий механізм для staging і prod), кожна — у транзакції, лише ще не застосовані, **до** прийому трафіку: `/health = 200` лише після успішних міграцій; збій міграції → fail-fast, старий інстанс продовжує обслуговувати. Міграції — expand/contract (зворотно сумісні з попередньою версією коду).
+- **Окремі кроки (не на старті):** створення індексів, оновлення даних і seed — окремі CLI-команди (`python -m fintrack.ops indexes|data|seed`), запуск вручну/окремим job. Індекси — `CREATE INDEX IF NOT EXISTS` з `migrations/indexes.sql`; оновлення даних — нумеровані `migrations/data/NNNN_*.sql`, облік у `data_migrations`; seed — `migrations/seed.sql`, ідемпотентний (`INSERT … WHERE NOT EXISTS`). Застосунок коректно працює і без індексів (лише повільніше). Seed **ніколи** не запускається автоматично разом зі схемою. Існуючі індекси (`account_owner`, `transaction_category_date`) виносяться з DDL у крок `indexes`.
 - **Модель розгортання:** цільова — blue-green із readiness через `/health`; для single-volume SQLite на стейджі — rolling-деплой (Fly.io health-check `/health`), трафік перемикається лише на інстанс із зеленим `/health`.
 
 **Критерії прийняття (Завдання 4):**
