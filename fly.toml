@@ -1,10 +1,10 @@
 # Fly.io staging (ADR-0006). Deployed only by CD: `flyctl deploy --remote-only` with
 # FLY_API_TOKEN — no SSH from CI. One-time setup (operator, locally):
 #   fly apps create fintrack-staging
-#   fly volumes create fintrack_data --size 1 --region waw --app fintrack-staging
-#   fly tokens create deploy --app fintrack-staging   # -> GitHub secret FLY_API_TOKEN
+#   fly volumes create fintrack_data --region fra --size 1 --app fintrack-staging
+#   fly tokens create deploy -x 999999h --app fintrack-staging   # -> GitHub secret FLY_API_TOKEN
 app = "fintrack-staging"
-primary_region = "waw"
+primary_region = "fra"
 
 [build]
   dockerfile = "Dockerfile"
