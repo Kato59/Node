@@ -28,7 +28,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-fintrack = ["py.typed"]
+fintrack = ["py.typed", "migrations/*.sql", "migrations/data/*.sql"]
 
 # --- Ruff: formatter + linter ------------------------------------------------
 [tool.ruff]

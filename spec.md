@@ -95,7 +95,7 @@ erDiagram
 | Рівень | Що | Як |
 |---|---|---|
 | Unit | `src/fintrack/domain/models.py` (валідатори, `month_of`, інваріанти сутностей, `BudgetStatus.remaining`/`over_budget` із межею `spent ≤ limit`) | чисті функції, без I/O і моків |
-| Інтеграційні | API + доменні сервіси + SQLite-репозиторії | `TestClient` + ізольований тимчасовий файл SQLite на тест; схема — `SCHEMA` (`CREATE TABLE IF NOT EXISTS`) при `SqliteDatabase.open` |
+| Інтеграційні | API + доменні сервіси + SQLite-репозиторії | `TestClient` + ізольований тимчасовий файл SQLite на тест; схема — нумеровані DDL-міграції (`src/fintrack/migrations/NNNN_*.sql`) при `SqliteDatabase.open` |
 | E2E (`@pytest.mark.e2e`) | ключові сценарії 1–5 через реальний HTTP | session-фікстура: тимчасовий SQLite → окремий процес `uvicorn fintrack.main:app` на вільному порту → очікування `GET /health = 200` → `httpx` → зупинка процесу; без Docker, працює на Windows |
 | Мутаційне | `domain/models.py`, `domain/services.py` | `cosmic-ray` (нативно на Windows; `mutmut` 3.x потребує `fork`) — ADR-0005 |
 
