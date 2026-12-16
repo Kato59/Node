@@ -1,0 +1,40 @@
+# Fly.io staging (ADR-0006). Deployed only by CD: `flyctl deploy --remote-only` with
+# FLY_API_TOKEN — no SSH from CI. One-time setup (operator, locally):
+#   fly apps create fintrack-staging
+#   fly volumes create fintrack_data --size 1 --region waw --app fintrack-staging
+#   fly tokens create deploy --app fintrack-staging   # -> GitHub secret FLY_API_TOKEN
+app = "fintrack-staging"
+primary_region = "waw"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  # A volume belongs to one machine, so SQLite staging cannot run blue-green: rolling replaces
+  # the machine and routes traffic to it only after the /health check below passes.
+  strategy = "rolling"
+
+[env]
+  FINTRACK_DB_PATH = "/data/fintrack.db"
+
+[[mounts]]
+  source = "fintrack_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    grace_period = "10s"
+    interval = "15s"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

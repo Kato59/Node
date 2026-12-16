@@ -3,3 +3,5 @@
 .githooks/* text eol=lf
 Makefile text eol=lf
 *.sh text eol=lf
+# Dockerfile and docker-entrypoint.sh run in Linux containers.
+Dockerfile text eol=lf
