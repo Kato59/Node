@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 - `api → domain → ports`; `domain` не імпортує FastAPI/`sqlite3`; SQL і БД-транзакції — **лише** в `storage`; `api` не звертається до `storage` (репозиторії збираються один раз у `create_app`, видаються через `Depends`).
-- Контекст запиту: middleware бере `bp_id` з `X-Business-Process-Id` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`; виняток — `/health` і `/docs`), кладе в `contextvars`, повертає `X-Business-Process-Id`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
+- Контекст запиту: middleware бере `bp_id` з `X-Business-Process-Id` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`; виняток — `/health`, `/version` і `/docs`), кладе в `contextvars`, повертає `X-Business-Process-Id`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
 - Один глобальний обробник помилок (`exception_handler`) мапить доменні винятки на HTTP; `try/except` у роутерах/сервісах заборонені (крім ретраїв у `storage`).
 
 ## Модель даних (Етап Б)

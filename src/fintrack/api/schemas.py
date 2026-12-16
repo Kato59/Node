@@ -32,6 +32,11 @@ class HealthResponse(BaseModel):
     status: HealthState
 
 
+class VersionResponse(BaseModel):
+    sha: str
+    version: str
+
+
 class AccountIn(_In):
     name: Name
     currency: Currency

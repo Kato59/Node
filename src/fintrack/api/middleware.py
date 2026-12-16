@@ -22,7 +22,9 @@ BP_ID_HEADER = "X-Business-Process-Id"
 ACTOR_ID_HEADER = "X-Actor-Id"
 
 # Paths that serve infrastructure, not business processes: no actor required.
-PUBLIC_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+PUBLIC_PATHS = frozenset(
+    {"/health", "/version", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+)
 
 # Restrictive on purpose: the values end up in logs and response headers.
 _SAFE_ID = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
