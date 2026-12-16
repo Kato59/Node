@@ -1,0 +1,92 @@
+# CI (spec.md, «CI/CD»): 4 jobs, all required status checks of Branch Protection on `main`.
+# No secrets and no access to staging/prod databases: tests use temporary SQLite files.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install (.venv, fintrack[dev])
+        run: python scripts/check.py setup
+      - name: ruff format --check
+        run: .venv/bin/python -m ruff format --check .
+      - name: ruff check
+        run: .venv/bin/python -m ruff check .
+      - name: mypy --strict
+        run: .venv/bin/python -m mypy --strict src tests scripts
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install (.venv, fintrack[dev])
+        run: python scripts/check.py setup
+      - name: pytest (unit + integration + e2e) + 100% coverage of domain/models.py
+        run: python scripts/check.py test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install (.venv, fintrack[dev])
+        run: python scripts/check.py setup
+      - name: Build wheel (migrations included)
+        run: python scripts/check.py build
+      - name: Build Docker image
+        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t fintrack:${{ github.sha }} .
+      - name: Run the image (DDL migrations at startup) and smoke-check /health and /version
+        run: |
+          docker run -d --name fintrack -p 8080:8080 fintrack:${{ github.sha }}
+          python scripts/smoke_stage.py http://127.0.0.1:8080 ${{ github.sha }} --timeout 60 --interval 2
+      - name: Container logs
+        if: always()
+        run: docker logs fintrack || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/fintrack-*.whl
+          retention-days: 7
+
+  commits:
+    # On push events this job is skipped, which GitHub counts as passing for required checks.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Conventional Commits for every commit of the PR
+        run: >-
+          python scripts/commit_lint.py
+          ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}

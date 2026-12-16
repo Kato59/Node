@@ -2,7 +2,7 @@
 # On Windows without make, run: python scripts/check.py <target>
 PYTHON ?= python
 
-.PHONY: setup lint test check mutation
+.PHONY: setup lint test check mutation build docker-build
 
 setup:
 	$(PYTHON) scripts/check.py setup
@@ -19,3 +19,9 @@ check:
 
 mutation:
 	$(PYTHON) scripts/check.py mutation
+
+build:
+	$(PYTHON) scripts/check.py build
+
+docker-build:
+	$(PYTHON) scripts/check.py docker-build

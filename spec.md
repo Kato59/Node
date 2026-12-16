@@ -1,7 +1,7 @@
-# FinTrack — Specification (Iteration 2: API + DB)
+# FinTrack — Specification (Iteration 2: API + DB; Iteration 4: CI/CD)
 
 **Мета:** сервіс обліку особистих витрат і контролю місячних бюджетів за категоріями.
-**Стек:** Python 3.12+, FastAPI, Pydantic v2, SQLite (`sqlite3`, сирий SQL). **Ітерація 2:** повний HTTP API — **Етап А** на in-memory сховищі, **Етап Б** — заміна на SQLite за тими самими портами. **Ітерація 3 (Завдання 3):** піраміда тестів (unit → інтеграційні → E2E) + мутаційне тестування.
+**Стек:** Python 3.12+, FastAPI, Pydantic v2, SQLite (`sqlite3`, сирий SQL). **Ітерація 2:** повний HTTP API — **Етап А** на in-memory сховищі, **Етап Б** — заміна на SQLite за тими самими портами. **Ітерація 3 (Завдання 3):** піраміда тестів (unit → інтеграційні → E2E) + мутаційне тестування. **Ітерація 4 (Завдання 4):** CI, що блокує мердж, CD на staging (Fly.io), міграції без простою.
 
 ## Компоненти та правила залежностей
 
@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 - `api → domain → ports`; `domain` не імпортує FastAPI/`sqlite3`; SQL і БД-транзакції — **лише** в `storage`; `api` не звертається до `storage` (репозиторії збираються один раз у `create_app`, видаються через `Depends`).
-- Контекст запиту: middleware бере `bp_id` з `X-Business-Process-Id` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`; виняток — `/health` і `/docs`), кладе в `contextvars`, повертає `X-Business-Process-Id`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
+- Контекст запиту: middleware бере `bp_id` з `X-Business-Process-Id` (або UUID4) і `actor_id` з `X-Actor-Id` (обов'язковий, інакше `401`; виняток — `/health`, `/version` і `/docs`), кладе в `contextvars`, повертає `X-Business-Process-Id`. `logging.Filter` додає `bp_id`/`actor_id` у кожен JSON-рядок логу з будь-якого шару, включно з SQL-операціями та їхнім результатом.
 - Один глобальний обробник помилок (`exception_handler`) мапить доменні винятки на HTTP; `try/except` у роутерах/сервісах заборонені (крім ретраїв у `storage`).
 
 ## Модель даних (Етап Б)
@@ -95,7 +95,7 @@ erDiagram
 | Рівень | Що | Як |
 |---|---|---|
 | Unit | `src/fintrack/domain/models.py` (валідатори, `month_of`, інваріанти сутностей, `BudgetStatus.remaining`/`over_budget` із межею `spent ≤ limit`) | чисті функції, без I/O і моків |
-| Інтеграційні | API + доменні сервіси + SQLite-репозиторії | `TestClient` + ізольований тимчасовий файл SQLite на тест; схема — `SCHEMA` (`CREATE TABLE IF NOT EXISTS`) при `SqliteDatabase.open` |
+| Інтеграційні | API + доменні сервіси + SQLite-репозиторії | `TestClient` + ізольований тимчасовий файл SQLite на тест; схема — нумеровані DDL-міграції (`src/fintrack/migrations/NNNN_*.sql`) при `SqliteDatabase.open` |
 | E2E (`@pytest.mark.e2e`) | ключові сценарії 1–5 через реальний HTTP | session-фікстура: тимчасовий SQLite → окремий процес `uvicorn fintrack.main:app` на вільному порту → очікування `GET /health = 200` → `httpx` → зупинка процесу; без Docker, працює на Windows |
 | Мутаційне | `domain/models.py`, `domain/services.py` | `cosmic-ray` (нативно на Windows; `mutmut` 3.x потребує `fork`) — ADR-0005 |
 
@@ -117,6 +117,40 @@ erDiagram
 | 2 | Місяць перестає бути напіввідкритим (`t.date < ?` → `<=` у `spent` і `GET /transactions?month=`): транзакція за **1-ше число наступного місяця** потрапляє в бюджет; тести мали дати лише всередині місяця | `tests/test_api.py::test_month_is_half_open_at_both_edges` |
 | 3 | `PUT /budgets/{category_id}/{month}` (upsert) не оновлює `currency` існуючого бюджету: відповідь, `GET /budgets` і `spent` лишаються в старій валюті; тести міняли лише `limit_amount` у тій самій валюті | `tests/test_api.py::test_budget_upsert_replaces_currency` |
 
+## CI/CD (Завдання 4)
+
+**CI (GitHub Actions, `.github/workflows/ci.yml`):** запускається на кожен PR і push у `main`. Jobs (усі — required status checks):
+
+| Job | Що перевіряє |
+|---|---|
+| `lint` | `ruff format --check`, `ruff check`, `mypy --strict` |
+| `test` | `pytest` (unit + інтеграційні + E2E) + 100% line/branch coverage `domain/models.py` |
+| `build` | збірка wheel (`python -m build`) + `docker build` (образ із `GIT_SHA`) |
+| `commits` | лише для PR: кожен коміт PR відповідає Conventional Commits (`type(scope)?: subject`) |
+
+Мутаційне тестування — поза CI (повільне; `make mutation` локально).
+
+**Політика мерджа (Branch Protection на `main`):** заборона прямого push у `main` (лише через PR); усі 4 jobs required; require branches up-to-date before merge.
+
+**Межі доступу:** раннер CI не має доступу до БД staging/prod (жодних секретів БД у CI; тести — на тимчасовому SQLite). Деплой — лише через API платформи (`flyctl deploy` з `FLY_API_TOKEN` у GitHub Secrets), **без SSH** з GitHub Actions на сервер.
+
+**CD (`.github/workflows/cd.yml`):** після зеленого CI на push у `main` → `flyctl deploy` на публічний staging (Fly.io, volume для файлу SQLite, `FINTRACK_DB_PATH` на volume). Після деплою smoke-перевірка живого стейджу: `GET /health = 200` і `GET /version` повертає `sha == github.sha` (з ретраями до таймауту); невідповідність → CD червоний. Render (немає persistent disk на free tier) і Railway — відхилені альтернативи, фіксуються в ADR-0006.
+
+**`GET /version`:** публічний (у `PUBLIC_PATHS`, без `X-Actor-Id`, як `/health`). Відповідь `200`: `{"sha": "<GIT_SHA>", "version": "<fintrack.__version__>"}`. SHA вшивається в образ на збірці (`--build-arg GIT_SHA` → env); без env (локально) — `"unknown"`.
+
+**Міграції без простою:**
+- **DDL (структура):** нумеровані файли `src/fintrack/migrations/NNNN_*.sql` (усередині пакета, щоб потрапити у wheel і образ) + таблиця `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`; застосовуються на старті контейнера в самому образі (`SqliteDatabase.open`, однаковий механізм для staging і prod), кожна — у транзакції, лише ще не застосовані, **до** прийому трафіку: `/health = 200` лише після успішних міграцій; збій міграції → fail-fast, старий інстанс продовжує обслуговувати. Міграції — expand/contract (зворотно сумісні з попередньою версією коду).
+- **Окремі кроки (не на старті):** створення індексів, оновлення даних і seed — окремі CLI-команди (`python -m fintrack.ops indexes|data|seed`), запуск вручну/окремим job. Індекси — `CREATE INDEX IF NOT EXISTS` з `migrations/indexes.sql`; оновлення даних — нумеровані `migrations/data/NNNN_*.sql`, облік у `data_migrations`; seed — `migrations/seed.sql`, ідемпотентний (`INSERT … WHERE NOT EXISTS`). Застосунок коректно працює і без індексів (лише повільніше). Seed **ніколи** не запускається автоматично разом зі схемою. Існуючі індекси (`account_owner`, `transaction_category_date`) виносяться з DDL у крок `indexes`.
+- **Модель розгортання:** цільова — blue-green із readiness через `/health`; для single-volume SQLite на стейджі — rolling-деплой (Fly.io health-check `/health`), трафік перемикається лише на інстанс із зеленим `/health`.
+
+**Критерії прийняття (Завдання 4):**
+- [ ] CI-workflow з 4 jobs (`lint`, `test`, `build`, `commits`) запускається на PR і push у `main`; Branch Protection вимагає всі 4 зеленими + up-to-date, прямий push у `main` заборонено.
+- [ ] Аудит: у PR є коміт із повідомленням без Conventional-префікса (напр. `wip test`) → `commits` червоний, мердж заблоковано (зафіксовано в `ai/DEFENSE-task4.md`); після виправлення — зелений.
+- [ ] CD на push у `main` деплоїть на публічний staging Fly.io через `flyctl` (без SSH); smoke: `/health = 200`, `/version.sha == github.sha`.
+- [ ] `GET /version` публічний, повертає `sha` і `version`; локально `sha = "unknown"` (тест).
+- [ ] DDL-міграції застосовуються на старті ідемпотентно (повторний старт нічого не змінює; тест), `/health` недоступний до їх завершення; індекси/дані/seed — окремі команди, seed не запускається на старті (тест).
+- [ ] CI не має секретів/доступу до БД staging/prod; ADR-0006 (Fly.io, відхилені Render/Railway); `python scripts/check.py check` зелений.
+
 ## Out of Scope
 
-Справжня автентифікація (`X-Actor-Id` довіряється як є); доходи; PATCH/DELETE для рахунків, категорій і бюджетів; `Idempotency-Key` для інших ендпоінтів; TTL/очищення ключів ідемпотентності; конвертація валют; пагінація; версійовані міграції схеми (лише `CREATE TABLE IF NOT EXISTS`); PostgreSQL і пул з'єднань; фронтенд; CI; Docker для тестового оточення; мутаційне тестування модулів поза `domain/models.py` і `domain/services.py`.
+Справжня автентифікація (`X-Actor-Id` довіряється як є); доходи; PATCH/DELETE для рахунків, категорій і бюджетів; `Idempotency-Key` для інших ендпоінтів; TTL/очищення ключів ідемпотентності; конвертація валют; пагінація; PostgreSQL і пул з'єднань; фронтенд; Docker для тестового оточення (тести — без Docker); prod-деплой (лише staging); мутаційне тестування модулів поза `domain/models.py` і `domain/services.py`.

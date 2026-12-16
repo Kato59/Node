@@ -1,4 +1,4 @@
-"""SQLite storage (stage B): schema, unit of work, repositories, retries and error mapping.
+"""SQLite storage (stage B): DDL migrations, unit of work, repositories, retries, error mapping.
 
 All SQL and all DB transactions of FinTrack live here. One connection per unit of work
 (``BEGIN IMMEDIATE`` … ``COMMIT``/``ROLLBACK``), WAL journal, ``foreign_keys = ON``.
@@ -9,6 +9,7 @@ as ``StorageUnavailableError`` (HTTP 503). Every statement is logged with its re
 
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -17,7 +18,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+from typing import Any, Literal
 
 from fintrack.domain.errors import ConflictError, StorageUnavailableError, ValidationError
 from fintrack.domain.models import (
@@ -32,52 +33,116 @@ from fintrack.domain.models import (
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS account (
-    id       INTEGER PRIMARY KEY,
-    owner_id TEXT NOT NULL,
-    name     TEXT NOT NULL,
-    currency TEXT NOT NULL CHECK (length(currency) = 3)
-);
-CREATE INDEX IF NOT EXISTS account_owner ON account (owner_id);
-CREATE TABLE IF NOT EXISTS category (
-    id       INTEGER PRIMARY KEY,
-    owner_id TEXT NOT NULL,
-    name     TEXT NOT NULL,
-    UNIQUE (owner_id, name)
-);
-CREATE TABLE IF NOT EXISTS "transaction" (
-    id          INTEGER PRIMARY KEY,
-    account_id  INTEGER NOT NULL REFERENCES account (id),
-    category_id INTEGER NOT NULL REFERENCES category (id),
-    amount      TEXT    NOT NULL,  -- Decimal stored as text to avoid float rounding
-    date        TEXT    NOT NULL,  -- ISO 8601 date
-    note        TEXT    NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS transaction_category_date ON "transaction" (category_id, date);
-CREATE TABLE IF NOT EXISTS budget (
-    id           INTEGER PRIMARY KEY,
-    category_id  INTEGER NOT NULL REFERENCES category (id),
-    month        TEXT    NOT NULL,  -- YYYY-MM
-    limit_amount TEXT    NOT NULL,
-    currency     TEXT    NOT NULL CHECK (length(currency) = 3),
-    UNIQUE (category_id, month)
-);
-CREATE TABLE IF NOT EXISTS idempotency_key (
-    actor_id      TEXT NOT NULL,
-    key           TEXT NOT NULL,
-    request_hash  TEXT NOT NULL,
-    response_body TEXT NOT NULL,  -- JSON snapshot of the TransactionResult
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    PRIMARY KEY (actor_id, key)
-);
-"""
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+_MIGRATION_FILE = re.compile(r"^(?P<version>\d{4})_[a-z0-9_]+\.sql$")
+type MigrationTable = Literal["schema_migrations", "data_migrations"]
 
 _TRANSIENT = ("locked", "busy")
 
 
 class StorageStartupError(RuntimeError):
     """The database could not be opened or verified at startup (fail-fast)."""
+
+
+# --- numbered migrations ---------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Migration:
+    version: str  # the 4-digit prefix of the file name, e.g. "0001"
+    name: str  # file name, for logs
+    sql: str
+
+
+def load_migrations(directory: Path) -> list[Migration]:
+    """``NNNN_name.sql`` files of ``directory``, ordered by version.
+
+    Other files (``indexes.sql``, ``seed.sql``) are ignored, but a file that starts with a
+    digit and does not match ``NNNN_[a-z0-9_]+.sql``, or a repeated version, is an error:
+    a mistyped migration must stop startup, not be silently skipped.
+    """
+    found: dict[str, Migration] = {}
+    for path in sorted(directory.glob("*.sql")):
+        match = _MIGRATION_FILE.fullmatch(path.name)
+        if match is None:
+            if path.name[:1].isdigit():
+                raise StorageStartupError(f"Bad migration file name: {path.name!r}")
+            continue
+        version = match["version"]
+        if version in found:
+            raise StorageStartupError(
+                f"Duplicate migration version {version}: {found[version].name}, {path.name}"
+            )
+        found[version] = Migration(version, path.name, path.read_text(encoding="utf-8"))
+    return [found[version] for version in sorted(found)]
+
+
+def split_statements(sql: str) -> list[str]:
+    """Split a script into statements (``sqlite3.complete_statement`` respects quotes)."""
+    statements: list[str] = []
+    buffer = ""
+    for line in sql.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            statements.append(buffer.strip())
+            buffer = ""
+    leftover = [
+        line for line in buffer.splitlines() if line.strip() and not line.strip().startswith("--")
+    ]
+    if leftover:
+        raise StorageStartupError(f"Incomplete SQL statement: {' '.join(leftover)[:80]!r}")
+    return statements
+
+
+def run_script(conn: sqlite3.Connection, sql: str) -> None:
+    """Run every statement of ``sql`` in one ``BEGIN IMMEDIATE`` transaction (all or nothing).
+
+    Unlike ``executescript``, this never commits a transaction behind our back.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for statement in split_statements(sql):
+            conn.execute(statement)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def apply_migrations(
+    conn: sqlite3.Connection, migrations: Sequence[Migration], table: MigrationTable
+) -> list[str]:
+    """Apply the migrations not yet recorded in ``table``, in order; return their versions.
+
+    Each migration and its bookkeeping row commit together (``BEGIN IMMEDIATE``), and the
+    "already applied?" check runs under that write lock, so two processes starting at once
+    apply each migration exactly once. A failing migration rolls back and is raised.
+    """
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {table} (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    applied: list[str] = []
+    for migration in migrations:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            done = conn.execute(
+                f"SELECT 1 FROM {table} WHERE version = ?", (migration.version,)
+            ).fetchone()
+            if done is None:
+                for statement in split_statements(migration.sql):
+                    conn.execute(statement)
+                conn.execute(
+                    f"INSERT INTO {table} (version, applied_at) "
+                    "VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    (migration.version,),
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.rollback()
+            logger.critical("migration failed", extra={"table": table, "migration": migration.name})
+            raise
+        if done is None:
+            applied.append(migration.version)
+            logger.info("migration applied", extra={"table": table, "migration": migration.name})
+    return applied
 
 
 @dataclass(frozen=True)
@@ -472,22 +537,36 @@ class SqliteDatabase:
 
     @classmethod
     def open(
-        cls, path: str, *, busy_timeout: float = 0.5, retry: RetryPolicy | None = None
+        cls,
+        path: str,
+        *,
+        busy_timeout: float = 0.5,
+        retry: RetryPolicy | None = None,
+        migrations_dir: Path = MIGRATIONS_DIR,
     ) -> "SqliteDatabase":
-        """Open, configure and verify the database; raise ``StorageStartupError`` on failure."""
+        """Open, configure, migrate and verify the database (startup; fail-fast).
+
+        Applies only the DDL migrations (``NNNN_*.sql``) before the app serves traffic —
+        ``/health`` cannot be 200 until this returns. Indexes, data migrations and seed are
+        separate steps (``python -m fintrack.ops``). Raises ``StorageStartupError``.
+        """
         db = cls(path, busy_timeout=busy_timeout, retry=retry)
+        migrations = load_migrations(migrations_dir)
         try:
             conn = db.connect(create=True)
             try:
                 journal = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-                conn.executescript(SCHEMA)
+                applied = apply_migrations(conn, migrations, "schema_migrations")
                 conn.execute("SELECT 1").fetchone()
             finally:
                 conn.close()
         except sqlite3.Error as exc:
             logger.critical("db startup failed", extra={"path": path, "error": str(exc)})
             raise StorageStartupError(f"Cannot open SQLite database {path!r}: {exc}") from exc
-        logger.info("db ready", extra={"path": path, "journal_mode": journal})
+        logger.info(
+            "db ready",
+            extra={"path": path, "journal_mode": journal, "migrations_applied": applied},
+        )
         return db
 
     def connect(self, *, create: bool = False) -> sqlite3.Connection:

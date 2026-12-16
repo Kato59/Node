@@ -22,6 +22,7 @@ from fintrack.domain.services import (
     NewTransaction,
     TransactionService,
 )
+from fintrack.storage.maintenance import create_indexes
 from fintrack.storage.sqlite import (
     RetryPolicy,
     SqliteDatabase,
@@ -253,6 +254,7 @@ def test_db_file_lost_at_runtime_gives_503_and_is_not_recreated(db: SqliteDataba
 
 
 def test_spent_query_uses_category_date_index_range(db: SqliteDatabase) -> None:
+    create_indexes(db)  # a separate step (python -m fintrack.ops indexes), not startup
     conn = db.connect()
     plan = " ".join(
         row[3]
