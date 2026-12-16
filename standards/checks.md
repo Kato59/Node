@@ -36,9 +36,15 @@ python scripts/check.py check      # або: make check
 | `test` | лише тести |
 | `refactor` | зміна коду без зміни поведінки |
 | `chore` | інфраструктура: залежності, конфіги, хуки, скрипти |
+| `build` | збірка: `Dockerfile`, пакування, `fly.toml` |
+| `ci` | GitHub Actions workflows (`.github/workflows/`) |
+| `style` | лише форматування, без зміни коду |
+| `perf` | оптимізація продуктивності |
+| `revert` | відкат попереднього коміту (`revert: <заголовок відкоченого>`) |
 
 Правила:
 - Один коміт — одна логічна зміна; кожен коміт проходить усі перевірки.
-- Scope (необовʼязковий): `api`, `domain`, `storage`, `spec`, `adr`, `hooks`.
+- Scope (необовʼязковий, `[a-z0-9._/-]+`): `api`, `domain`, `storage`, `spec`, `adr`, `hooks`, `scripts`, `ci`.
+- Перевіряється в CI (job `commits`, `scripts/commit_lint.py`) для кожного не-merge коміту PR; локально: `git log --format=%s main..HEAD | python scripts/commit_lint.py`.
 - Breaking change: `feat!: ...` + футер `BREAKING CHANGE: ...`.
 - Коміти, створені за участю AI-асистента, мають трейлер `Co-Authored-By: Claude <noreply@anthropic.com>`.

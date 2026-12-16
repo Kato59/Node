@@ -1,0 +1,55 @@
+# CD (spec.md, «CI/CD»; ADR-0006): after CI is green on a push to `main`, deploy to the public
+# staging on Fly.io through its API (`flyctl deploy --remote-only`, image built by Fly's remote
+# builder) and smoke-check the live stage. No SSH to the server and no database access here:
+# the only secret is FLY_API_TOKEN (a deploy token of the staging app).
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.STAGE_URL || 'https://fintrack-staging.fly.dev' }}
+    env:
+      # The commit CI tested (workflow_run) or the dispatched one.
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      STAGE_URL: ${{ vars.STAGE_URL || 'https://fintrack-staging.fly.dev' }}
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - name: Skip when FLY_API_TOKEN is not configured (e.g. forks)
+        if: env.FLY_API_TOKEN == ''
+        run: echo "::warning::FLY_API_TOKEN secret is not set; staging deploy skipped."
+      - uses: actions/checkout@v4
+        if: env.FLY_API_TOKEN != ''
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: env.FLY_API_TOKEN != ''
+      - name: flyctl deploy (rolling; traffic switches after GET /health passes)
+        if: env.FLY_API_TOKEN != ''
+        run: flyctl deploy --remote-only --build-arg GIT_SHA=${{ env.DEPLOY_SHA }} --wait-timeout 300
+      - uses: actions/setup-python@v5
+        if: env.FLY_API_TOKEN != ''
+        with:
+          python-version: "3.12"
+      - name: Smoke-check live staging (/health == 200, /version.sha == deployed SHA)
+        if: env.FLY_API_TOKEN != ''
+        run: python scripts/smoke_stage.py "$STAGE_URL" "$DEPLOY_SHA" --timeout 180 --interval 5
