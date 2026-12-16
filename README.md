@@ -2,7 +2,7 @@
 
 Сервіс обліку особистих витрат і контролю місячних бюджетів за категоріями. Транзакція ніколи не блокується бюджетом: при перевищенні ліміту сервіс лише сигналізує `over_budget`.
 
-**Поточна ітерація (2), Етап А:** повний HTTP API (рахунки, категорії, транзакції з `Idempotency-Key`, місячні бюджети) на in-memory сховищі; Етап Б замінить його на SQLite. Обсяг і Out of Scope — у [`spec.md`](spec.md).
+**Поточна ітерація (4):** HTTP API (рахунки, категорії, транзакції з `Idempotency-Key`, місячні бюджети) на SQLite з нумерованими DDL-міграціями; CI, що блокує мердж, і CD на публічний staging (Fly.io). Обсяг і Out of Scope — у [`spec.md`](spec.md).
 
 ## Стек
 Python 3.12+ · FastAPI · Pydantic v2 · SQLite · Uvicorn
@@ -13,12 +13,17 @@ Python 3.12+ · FastAPI · Pydantic v2 · SQLite · Uvicorn
 src/fintrack/
 ├── api/        # FastAPI-роутери, Pydantic DTO, залежності (не імпортує storage)
 ├── domain/     # сутності, бізнес-правила, порти-Protocol (без FastAPI/Pydantic/SQLite)
-├── storage/    # реалізації портів: memory.py (Етап А), sqlite.py (Етап Б)
+├── storage/    # реалізації портів: memory.py, sqlite.py (+ міграції), maintenance.py (індекси/дані/seed)
+├── migrations/ # NNNN_*.sql — DDL на старті; indexes.sql, data/NNNN_*.sql, seed.sql — окремі кроки
+├── ops.py      # CLI `python -m fintrack.ops {indexes|data|seed}`
 ├── context.py  # bp_id / actor_id у contextvars
 ├── logs.py     # JSON-логер із фільтром контексту
 └── main.py     # composition root: звʼязує storage з api; ASGI-застосунок `app`
 tests/          # unit (models), інтеграційні (API + SQLite), E2E (uvicorn), архітектурні межі
-scripts/check.py  # кросплатформний раннер: setup | lint | test | check | mutation
+scripts/check.py  # кросплатформний раннер: setup | lint | test | check | mutation | build | docker-build
+scripts/commit_lint.py, scripts/smoke_stage.py  # те, що запускають CI (`commits`) і CD (smoke)
+.github/workflows/  # ci.yml (lint, test, build, commits), cd.yml (деплой на Fly.io staging)
+Dockerfile, fly.toml  # образ і конфіг staging (ADR-0006)
 .githooks/      # pre-commit хук
 standards/      # інженерні стандарти (spec, ADR, DoD, перевірки/коміти)
 adr/            # архітектурні рішення (MADR)
@@ -33,15 +38,22 @@ ai/             # промпти, з якими створювався проє�
 python scripts/check.py setup   # .venv + pip install -e .[dev] + git config core.hooksPath .githooks
 python scripts/check.py check   # усі перевірки однією командою
 ```
-Якщо встановлено `make`: `make setup`, `make lint`, `make test`, `make check`, `make mutation`.
+Якщо встановлено `make`: `make setup`, `make lint`, `make test`, `make check`, `make mutation`, `make build`, `make docker-build`.
 
 ## Запуск
 ```powershell
 .venv\Scripts\python -m uvicorn fintrack.main:app --reload    # Windows
 .venv/bin/python -m uvicorn fintrack.main:app --reload        # Linux / macOS
 ```
-`GET http://127.0.0.1:8000/health` → `200 {"status": "ok"}`. Документація API: `/docs`.
-Етап А зберігає дані в пам'яті процесу (зникають після перезапуску).
+`GET http://127.0.0.1:8000/health` → `200 {"status": "ok"}`; `GET /version` → `{"sha": "<GIT_SHA або unknown>", "version": "0.1.0"}` (обидва без `X-Actor-Id`). Документація API: `/docs`.
+Дані — у SQLite-файлі `FINTRACK_DB_PATH` (за замовчуванням `fintrack.db`); на старті застосовуються лише DDL-міграції.
+
+**Окремі кроки БД** (ніколи не запускаються на старті; ідемпотентні; `--db` або `$FINTRACK_DB_PATH`):
+```bash
+python -m fintrack.ops indexes   # CREATE INDEX IF NOT EXISTS (застосунок працює й без них, лише повільніше)
+python -m fintrack.ops data      # нумеровані міграції даних (облік у data_migrations)
+python -m fintrack.ops seed      # демо-дані для X-Actor-Id: demo
+```
 
 Бізнес-ендпоінти вимагають заголовок `X-Actor-Id` (інакше `401`); `POST /transactions` — ще й `Idempotency-Key`.
 `X-Business-Process-Id` (або згенерований UUID4) повертається у відповіді й присутній у кожному JSON-рядку логу.
@@ -56,6 +68,8 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 | `python scripts/check.py lint` | `ruff format --check`, `ruff check`, `mypy --strict` |
 | `python scripts/check.py test` | імпорт пакета, `pytest` (unit + інтеграційні + E2E) зі звітом покриття, 100% line + branch для `domain/models.py` |
 | `python scripts/check.py check` | усе разом; те саме запускає pre-commit хук |
+| `python scripts/check.py build` | wheel у `dist/` + перевірка, що в ньому є міграції |
+| `python scripts/check.py docker-build` | `docker build --build-arg GIT_SHA=<HEAD>` → `fintrack:local` (потрібен Docker; не входить у `check`) |
 | `python scripts/check.py mutation` | мутаційне тестування `cosmic-ray` для `domain/models.py` і `domain/services.py`; падає, якщо mutation score < 90% (не входить у `check`) |
 
 **E2E-тести** (`tests/test_e2e.py`, маркер `e2e`) піднімають окремий процес `uvicorn fintrack.main:app` на вільному порту з тимчасовим SQLite, чекають `GET /health = 200` і проганяють ключові сценарії через `httpx`; без Docker, працюють на Windows і Linux. Лише E2E: `.venv/Scripts/python -m pytest -m e2e`.
@@ -65,6 +79,13 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 **Мутації:** `make mutation` / `python scripts/check.py mutation` (кілька хвилин; тимчасово змінює файли під мутантом — не редагуйте код під час прогону). Результати й класифікація вижилих мутантів — [`docs/mutation-report.md`](docs/mutation-report.md).
 
 Деталі та правила Conventional Commits — у [`standards/checks.md`](standards/checks.md).
+
+## CI/CD (Завдання 4)
+- **CI** (`.github/workflows/ci.yml`, на PR і push у `main`): `lint` (ruff format/check, `mypy --strict`), `test` (`check.py test`), `build` (wheel + Docker-образ, запуск контейнера і smoke `/health` + `/version`), `commits` (Conventional Commits кожного коміту PR). Секретів і доступу до БД staging/prod немає.
+- **Branch Protection** (Settings → Branches → `main`, вмикає власник репозиторію): Require a pull request before merging; Require status checks: `lint`, `test`, `build`, `commits`; Require branches to be up to date before merging.
+- **CD** (`.github/workflows/cd.yml`): після зеленого CI на push у `main` — `flyctl deploy --remote-only --build-arg GIT_SHA=<sha>` (без SSH), далі `scripts/smoke_stage.py` перевіряє живий стейдж: `/health = 200`, `/version.sha` = задеплоєний SHA. Без секрету `FLY_API_TOKEN` деплой пропускається з попередженням.
+- **Одноразове налаштування staging** (локально, власник): `fly apps create fintrack-staging`, `fly volumes create fintrack_data --size 1 --region waw -a fintrack-staging`, `fly tokens create deploy -a fintrack-staging` → GitHub secret `FLY_API_TOKEN`; за іншої назви застосунку змінити `app` у `fly.toml` і задати repository variable `STAGE_URL`.
+- Вибір платформи і компроміси (rolling замість blue-green для SQLite на одному volume) — [ADR-0006](adr/0006-cicd-and-staging-hosting.md).
 
 ## Відомі обмеження
 - Starlette рекомендує `httpx2` замість `httpx` для `TestClient`. За вимогою ітерації лишаємо `httpx`; попередження придушене точковим фільтром у `pyproject.toml` (решта попереджень у тестах — помилки).
