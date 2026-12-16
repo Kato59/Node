@@ -21,6 +21,8 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 STARTUP_TIMEOUT_S = 20.0
+E2E_SHA = "e2e0000000000000000000000000000000000000"  # what the image gets from --build-arg
+SMOKE = Path(__file__).resolve().parents[1] / "scripts" / "smoke_stage.py"
 SHUTDOWN_TIMEOUT_S = 10.0
 
 
@@ -67,7 +69,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     log = workdir / "uvicorn.log"
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
-    env = {**os.environ, "FINTRACK_DB_PATH": str(db_path)}
+    env = {**os.environ, "FINTRACK_DB_PATH": str(db_path), "GIT_SHA": E2E_SHA}
     flags = 0
     if sys.platform == "win32":  # narrowed by mypy, so `mypy --strict` also passes on Linux
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -107,6 +109,27 @@ def test_health(api: httpx.Client) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_version_is_public_and_reports_build_sha(server: str) -> None:
+    response = httpx.get(f"{server}/version", timeout=5.0)  # no X-Actor-Id
+
+    assert response.status_code == 200
+    assert response.json()["sha"] == E2E_SHA
+
+
+@pytest.mark.parametrize(("sha", "code"), [(E2E_SHA, 0), ("0" * 40, 1)])
+def test_cd_smoke_check_against_live_server(server: str, sha: str, code: int) -> None:
+    """``scripts/smoke_stage.py`` as CD runs it: passes only for the deployed SHA."""
+    result = subprocess.run(
+        [sys.executable, str(SMOKE), server, sha, "--timeout", "0", "--interval", "0"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == code, result.stdout + result.stderr
 
 
 def test_full_business_scenario(api: httpx.Client, server: str) -> None:
