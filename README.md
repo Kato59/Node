@@ -93,7 +93,7 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 python scripts/check.py load --label after-w25 --workers 25   # або: make load ARGS="..."; 3 прогони × 30 с → reports/load/
 python scripts/check.py profile --label after --workers 25    # cProfile → reports/profile/, EXPLAIN QUERY PLAN → reports/db/
 ```
-Висновки базової лінії — [`reports/baseline-summary.md`](reports/baseline-summary.md), порівняння до/після — [`reports/after-summary.md`](reports/after-summary.md). Заміри чутливі до стану машини (інші процеси, план живлення): для порівняння версій чергуйте прогони A/B.
+Висновки базової лінії — [`reports/baseline-summary.md`](reports/baseline-summary.md), порівняння до/після — [`reports/after-summary.md`](reports/after-summary.md). Заміри чутливі до стану машини (інші процеси, план живлення): для порівняння версій чергуйте прогони A/B. Вибір інструментів — [ADR-0008](adr/0008-performance-measurement-tooling.md).
 
 ## Відомі обмеження
 - Starlette рекомендує `httpx2` замість `httpx` для `TestClient`. За вимогою ітерації лишаємо `httpx`; попередження придушене точковим фільтром у `pyproject.toml` (решта попереджень у тестах — помилки).
