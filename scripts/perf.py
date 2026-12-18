@@ -766,13 +766,14 @@ def load_markdown(report: dict[str, Any]) -> str:
         f"{seed_cfg['categories_per_actor']} категорій, {seed_cfg['transactions']} транзакцій, "
         "бюджет на кожну категорію × 12 міс., індекси створені (`fintrack.ops indexes`).",
         "- **CPU** — CPU-час процесу сервера (user+sys) / wall-час вікна, % від одного ядра; "
-        "**RSS** — resident set size (working set на Windows).",
+        "**RSS** — resident set size (working set на Windows); **стеля RPS** = 1000 / CPU-мс "
+        "на запит — скільки запитів/с витягне один процес Python при 100% ядра (GIL).",
         "",
         "## Прогони",
         "",
         "| # | Запитів | RPS | Помилки | p50, мс | p95, мс | p99, мс | max, мс | CPU, % ядра "
-        "| CPU-мс / запит | RSS max, МБ | SQLite busy-ретраї |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| CPU-мс / запит | стеля RPS (1 ядро) | RSS max, МБ | SQLite busy-ретраї |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in runs:
         lat, srv = r["latency_ms"], r["server"]
@@ -780,7 +781,7 @@ def load_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| {r['run']} | {r['requests']} | {r['rps']} | {r['error_rate_pct']}% | {lat['p50']} "
             f"| {lat['p95']} | {lat['p99']} | {lat['max']} | {srv['cpu_pct_of_one_core']} "
-            f"| {cpu_per_req:.2f} | {srv['rss_mb_max']} "
+            f"| {cpu_per_req:.2f} | {1000 / max(cpu_per_req, 1e-9):.0f} | {srv['rss_mb_max']} "
             f"| {r['storage_events'].get('busy_retries', 0)} |"
         )
     lines += [
@@ -931,17 +932,18 @@ def profile_markdown(
         f"(cProfile уповільнює код — ці цифри не порівнюються з `make load`).",
         f"- **CPU сервера у вікні:** {srv['cpu_pct_of_one_core']}% одного ядра "
         f"({srv['cpu_s']} с CPU за {srv['wall_s']} с).",
-        "- cProfile у Python 3.12 працює через `sys.monitoring` і бачить усі потоки "
-        "(пул воркерів anyio). `tottime` — wall-час усередині функції без дочірніх, сумований "
-        "по потоках; час, коли потік спить у C-коді SQLite (busy-handler), — у `tottime` "
-        "відповідного `execute`.",
+        "- cProfile у Python 3.12 працює через `sys.monitoring` і бачить усі потоки (пул "
+        "воркерів anyio), але стек профайлера один на процес, а події потоків серіалізує GIL. "
+        f"Тому сума `tottime` ({total_tt:.2f} с) ≈ CPU-часу процесу ({srv['cpu_s']} с): профіль "
+        "показує, **куди йде CPU (утримання GIL)**, а не очікування — потік, що спить у "
+        "busy-handler SQLite, сюди не потрапляє. Очікування write-lock заміряне окремо "
+        "(таймінги unit of work у звіті `make load`). `cumtime` через переплетення потоків "
+        "завищений і використовується лише як орієнтир.",
         f"- Простій (потоки пулу чекають задач, event loop чекає сокети) — {idle:.1f} с, "
-        "виключено з таблиць. `cumtime` при переплетенні потоків завищується (стек "
-        "профайлера один на процес), тому висновки — за `tottime` і за таймінгами UoW із "
-        "`make load`.",
+        "виключено з таблиць.",
         f"- **py-spy:** {pyspy}",
         "",
-        "## Куди йде час (сума `tottime` по потоках)",
+        "## Куди йде CPU (сума `tottime` по потоках)",
         "",
         "| Категорія | tottime, с | частка |",
         "|---|---|---|",
