@@ -1,0 +1,506 @@
+{
+  "label": "after-w10",
+  "version": {
+    "sha": "5a72a05d3f7be998e0a14c813e7c6a44d90bc9a5",
+    "version": "0.1.0"
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "cpu_count": 8,
+    "git_head": "5a72a05d3f7be998e0a14c813e7c6a44d90bc9a5",
+    "git_dirty": false
+  },
+  "config": {
+    "workers": 10,
+    "seconds": 30.0,
+    "warmup_s": 5.0,
+    "runs": 3,
+    "weights": {
+      "GET /accounts": 10,
+      "GET /categories": 10,
+      "GET /transactions?month": 30,
+      "GET /budgets?month": 15,
+      "POST /transactions": 30,
+      "DELETE /transactions/{id}": 5
+    },
+    "seed": {
+      "actors": 10,
+      "accounts_per_actor": 2,
+      "categories_per_actor": 6,
+      "transactions": 15000,
+      "rng_seed": 2026
+    }
+  },
+  "runs": [
+    {
+      "requests": 6628,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "rps": 220.5,
+      "latency_ms": {
+        "p50": 25.43,
+        "p95": 126.71,
+        "p99": 458.11,
+        "max": 1538.59,
+        "mean": 45.29
+      },
+      "status_counts": {
+        "200": 4625,
+        "201": 2003
+      },
+      "by_endpoint": {
+        "GET /accounts": {
+          "count": 670,
+          "errors": 0,
+          "p50": 16.71,
+          "p95": 61.02,
+          "p99": 134.65,
+          "max": 228.06,
+          "mean": 23.76
+        },
+        "GET /categories": {
+          "count": 706,
+          "errors": 0,
+          "p50": 17.73,
+          "p95": 56.84,
+          "p99": 158.94,
+          "max": 336.37,
+          "mean": 24.35
+        },
+        "GET /transactions?month": {
+          "count": 1941,
+          "errors": 0,
+          "p50": 27.49,
+          "p95": 92.43,
+          "p99": 167.92,
+          "max": 310.67,
+          "mean": 36.38
+        },
+        "GET /budgets?month": {
+          "count": 977,
+          "errors": 0,
+          "p50": 17.27,
+          "p95": 57.62,
+          "p99": 138.78,
+          "max": 397.97,
+          "mean": 24.44
+        },
+        "POST /transactions": {
+          "count": 2003,
+          "errors": 0,
+          "p50": 38.05,
+          "p95": 260.16,
+          "p99": 717.0,
+          "max": 1538.59,
+          "mean": 74.27
+        },
+        "DELETE /transactions/{id}": {
+          "count": 331,
+          "errors": 0,
+          "p50": 39.46,
+          "p95": 272.14,
+          "p99": 585.83,
+          "max": 652.51,
+          "mean": 71.97
+        }
+      },
+      "run": 1,
+      "server": {
+        "wall_s": 30.06,
+        "cpu_s": 46.94,
+        "cpu_user_s": 33.23,
+        "cpu_sys_s": 13.7,
+        "cpu_pct_of_one_core": 156.2,
+        "rss_mb_avg": 67.7,
+        "rss_mb_max": 73.9
+      },
+      "storage_events": {
+        "busy_retries": 31,
+        "busy_retry_begin_attempt1": 30,
+        "busy_retry_begin_attempt2": 1
+      },
+      "unit_of_work": {
+        "connect": {
+          "p50": 0.65,
+          "p95": 1.64,
+          "p99": 2.4,
+          "max": 7.11,
+          "mean": 0.79,
+          "total_s": 5.27,
+          "count": 6628
+        },
+        "begin_wait": {
+          "p50": 0.31,
+          "p95": 70.01,
+          "p99": 438.22,
+          "max": 1521.92,
+          "mean": 16.52,
+          "total_s": 109.52,
+          "count": 6628
+        },
+        "held": {
+          "p50": 5.52,
+          "p95": 30.08,
+          "p99": 68.83,
+          "max": 115.05,
+          "mean": 8.88,
+          "total_s": 58.84,
+          "count": 6628
+        },
+        "begin_wait_read": {
+          "p50": 0.04,
+          "p95": 1.1,
+          "p99": 1.93,
+          "max": 4.78,
+          "mean": 0.23,
+          "total_s": 1.01,
+          "count": 4294
+        },
+        "begin_wait_write": {
+          "p50": 4.89,
+          "p95": 224.69,
+          "p99": 681.93,
+          "max": 1521.92,
+          "mean": 46.49,
+          "total_s": 108.51,
+          "count": 2334
+        },
+        "begin_wait_share_of_latency_pct": 36.5
+      }
+    },
+    {
+      "requests": 6485,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "rps": 216.0,
+      "latency_ms": {
+        "p50": 26.16,
+        "p95": 138.91,
+        "p99": 447.61,
+        "max": 798.17,
+        "mean": 46.25
+      },
+      "status_counts": {
+        "200": 4558,
+        "201": 1927
+      },
+      "by_endpoint": {
+        "GET /accounts": {
+          "count": 634,
+          "errors": 0,
+          "p50": 16.87,
+          "p95": 64.9,
+          "p99": 123.82,
+          "max": 253.17,
+          "mean": 23.67
+        },
+        "GET /categories": {
+          "count": 644,
+          "errors": 0,
+          "p50": 17.62,
+          "p95": 62.06,
+          "p99": 167.85,
+          "max": 292.41,
+          "mean": 25.12
+        },
+        "GET /transactions?month": {
+          "count": 1942,
+          "errors": 0,
+          "p50": 28.26,
+          "p95": 96.85,
+          "p99": 180.37,
+          "max": 302.36,
+          "mean": 38.44
+        },
+        "GET /budgets?month": {
+          "count": 1009,
+          "errors": 0,
+          "p50": 17.61,
+          "p95": 61.97,
+          "p99": 163.31,
+          "max": 464.81,
+          "mean": 25.11
+        },
+        "POST /transactions": {
+          "count": 1927,
+          "errors": 0,
+          "p50": 39.74,
+          "p95": 247.67,
+          "p99": 665.24,
+          "max": 767.55,
+          "mean": 74.45
+        },
+        "DELETE /transactions/{id}": {
+          "count": 329,
+          "errors": 0,
+          "p50": 38.57,
+          "p95": 227.33,
+          "p99": 727.13,
+          "max": 798.17,
+          "mean": 76.86
+        }
+      },
+      "run": 2,
+      "server": {
+        "wall_s": 30.07,
+        "cpu_s": 47.52,
+        "cpu_user_s": 33.78,
+        "cpu_sys_s": 13.73,
+        "cpu_pct_of_one_core": 158.0,
+        "rss_mb_avg": 67.9,
+        "rss_mb_max": 72.9
+      },
+      "storage_events": {
+        "busy_retries": 23,
+        "busy_retry_begin_attempt1": 23
+      },
+      "unit_of_work": {
+        "connect": {
+          "p50": 0.64,
+          "p95": 1.67,
+          "p99": 2.51,
+          "max": 26.04,
+          "mean": 0.81,
+          "total_s": 5.22,
+          "count": 6485
+        },
+        "begin_wait": {
+          "p50": 0.3,
+          "p95": 76.04,
+          "p99": 430.74,
+          "max": 782.99,
+          "mean": 16.3,
+          "total_s": 105.7,
+          "count": 6485
+        },
+        "held": {
+          "p50": 5.33,
+          "p95": 30.45,
+          "p99": 72.11,
+          "max": 118.11,
+          "mean": 8.9,
+          "total_s": 57.7,
+          "count": 6485
+        },
+        "begin_wait_read": {
+          "p50": 0.04,
+          "p95": 1.18,
+          "p99": 2.05,
+          "max": 21.02,
+          "mean": 0.24,
+          "total_s": 1.04,
+          "count": 4229
+        },
+        "begin_wait_write": {
+          "p50": 4.96,
+          "p95": 205.81,
+          "p99": 658.23,
+          "max": 782.99,
+          "mean": 46.39,
+          "total_s": 104.66,
+          "count": 2256
+        },
+        "begin_wait_share_of_latency_pct": 35.2
+      }
+    },
+    {
+      "requests": 6452,
+      "errors": 0,
+      "error_rate_pct": 0.0,
+      "rps": 214.6,
+      "latency_ms": {
+        "p50": 27.25,
+        "p95": 130.4,
+        "p99": 356.81,
+        "max": 1442.31,
+        "mean": 46.52
+      },
+      "status_counts": {
+        "200": 4488,
+        "201": 1964
+      },
+      "by_endpoint": {
+        "GET /accounts": {
+          "count": 635,
+          "errors": 0,
+          "p50": 18.16,
+          "p95": 84.79,
+          "p99": 201.68,
+          "max": 266.72,
+          "mean": 27.72
+        },
+        "GET /categories": {
+          "count": 652,
+          "errors": 0,
+          "p50": 17.81,
+          "p95": 68.5,
+          "p99": 143.19,
+          "max": 263.42,
+          "mean": 25.3
+        },
+        "GET /transactions?month": {
+          "count": 1909,
+          "errors": 0,
+          "p50": 28.49,
+          "p95": 93.08,
+          "p99": 167.04,
+          "max": 382.17,
+          "mean": 37.53
+        },
+        "GET /budgets?month": {
+          "count": 964,
+          "errors": 0,
+          "p50": 18.8,
+          "p95": 77.19,
+          "p99": 150.55,
+          "max": 252.44,
+          "mean": 26.74
+        },
+        "POST /transactions": {
+          "count": 1964,
+          "errors": 0,
+          "p50": 40.42,
+          "p95": 228.92,
+          "p99": 688.44,
+          "max": 1135.53,
+          "mean": 72.1
+        },
+        "DELETE /transactions/{id}": {
+          "count": 328,
+          "errors": 0,
+          "p50": 40.15,
+          "p95": 282.47,
+          "p99": 754.69,
+          "max": 1442.31,
+          "mean": 82.24
+        }
+      },
+      "run": 3,
+      "server": {
+        "wall_s": 30.08,
+        "cpu_s": 46.88,
+        "cpu_user_s": 34.22,
+        "cpu_sys_s": 12.66,
+        "cpu_pct_of_one_core": 155.8,
+        "rss_mb_avg": 67.9,
+        "rss_mb_max": 73.9
+      },
+      "storage_events": {
+        "busy_retries": 30,
+        "busy_retry_begin_attempt1": 29,
+        "busy_retry_begin_attempt2": 1
+      },
+      "unit_of_work": {
+        "connect": {
+          "p50": 0.64,
+          "p95": 1.63,
+          "p99": 2.4,
+          "max": 28.45,
+          "mean": 0.79,
+          "total_s": 5.1,
+          "count": 6452
+        },
+        "begin_wait": {
+          "p50": 0.3,
+          "p95": 69.74,
+          "p99": 332.51,
+          "max": 1417.98,
+          "mean": 16.0,
+          "total_s": 103.21,
+          "count": 6452
+        },
+        "held": {
+          "p50": 5.35,
+          "p95": 28.24,
+          "p99": 66.18,
+          "max": 151.87,
+          "mean": 8.7,
+          "total_s": 56.11,
+          "count": 6453
+        },
+        "begin_wait_read": {
+          "p50": 0.04,
+          "p95": 1.1,
+          "p99": 2.0,
+          "max": 4.62,
+          "mean": 0.23,
+          "total_s": 0.95,
+          "count": 4160
+        },
+        "begin_wait_write": {
+          "p50": 6.0,
+          "p95": 200.99,
+          "p99": 685.53,
+          "max": 1417.98,
+          "mean": 44.62,
+          "total_s": 102.26,
+          "count": 2292
+        },
+        "begin_wait_share_of_latency_pct": 34.4
+      }
+    }
+  ],
+  "aggregate": {
+    "rps": {
+      "min": 214.6,
+      "median": 216.0,
+      "max": 220.5,
+      "spread_pct": 2.7
+    },
+    "error_rate_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0,
+      "spread_pct": 0.0
+    },
+    "p50_ms": {
+      "min": 25.43,
+      "median": 26.16,
+      "max": 27.25,
+      "spread_pct": 7.0
+    },
+    "p95_ms": {
+      "min": 126.71,
+      "median": 130.4,
+      "max": 138.91,
+      "spread_pct": 9.4
+    },
+    "p99_ms": {
+      "min": 356.81,
+      "median": 447.61,
+      "max": 458.11,
+      "spread_pct": 22.6
+    },
+    "cpu_pct_of_one_core": {
+      "min": 155.8,
+      "median": 156.2,
+      "max": 158.0,
+      "spread_pct": 1.4
+    },
+    "rss_mb_max": {
+      "min": 72.9,
+      "median": 73.9,
+      "max": 73.9,
+      "spread_pct": 1.4
+    },
+    "begin_wait_p95_ms": {
+      "min": 69.74,
+      "median": 70.01,
+      "max": 76.04,
+      "spread_pct": 9.0
+    },
+    "begin_wait_share_of_latency_pct": {
+      "min": 34.4,
+      "median": 35.2,
+      "max": 36.5,
+      "spread_pct": 6.0
+    },
+    "busy_retries": {
+      "min": 23.0,
+      "median": 30.0,
+      "max": 31.0,
+      "spread_pct": 26.7
+    }
+  }
+}
