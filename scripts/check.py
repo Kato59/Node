@@ -1,6 +1,7 @@
 """Cross-platform task runner: setup, lint, test, check, mutation.
 
 Usage:  python scripts/check.py {setup|lint|test|check|mutation|build|docker-build}
+        python scripts/check.py {perf-seed|load|profile} [options of scripts/perf.py]
 
 All tools run from the project's .venv, so the same command works in PowerShell,
 cmd, Git Bash and the pre-commit hook.
@@ -195,6 +196,36 @@ def docker_build() -> int:
     return 0 if _run(f"docker build -t {DOCKER_TAG}", args) else 1
 
 
+# spec.md, Task 5 (performance): measurements on a live server (scripts/perf.py); not in check.
+PERF_SCRIPT = ROOT / "scripts" / "perf.py"
+PERF_COMMANDS: dict[str, list[list[str]]] = {
+    "perf-seed": [["seed"]],
+    "load": [["load"]],
+    "profile": [["profile"], ["db"]],  # cProfile under load + EXPLAIN QUERY PLAN report
+}
+
+
+def perf(command: str, extra: list[str]) -> int:
+    """Run ``scripts/perf.py`` step(s); extra options (``--label baseline`` …) go to each step.
+
+    ``profile`` also runs the ``db`` step, which accepts only ``--label``/``--transactions``.
+    """
+    py = _python()
+    for step in PERF_COMMANDS[command]:
+        args = extra if step[0] != "db" else _db_options(extra)
+        if not _run(f"perf.py {' '.join(step + args)}", [py, str(PERF_SCRIPT), *step, *args]):
+            return 1
+    return 0
+
+
+def _db_options(extra: list[str]) -> list[str]:
+    kept: list[str] = []
+    for i, arg in enumerate(extra):
+        if arg in {"--label", "--transactions"} and i + 1 < len(extra):
+            kept += [arg, extra[i + 1]]
+    return kept
+
+
 COMMANDS: dict[str, Callable[[], int]] = {
     "setup": setup,
     "lint": lint,
@@ -207,8 +238,11 @@ COMMANDS: dict[str, Callable[[], int]] = {
 
 
 def main(argv: list[str]) -> int:
+    if argv and argv[0] in PERF_COMMANDS:
+        return perf(argv[0], argv[1:])
     if len(argv) != 1 or argv[0] not in COMMANDS:
-        print(f"usage: python scripts/check.py {{{'|'.join(COMMANDS)}}}", file=sys.stderr)
+        names = "|".join([*COMMANDS, *PERF_COMMANDS])
+        print(f"usage: python scripts/check.py {{{names}}}", file=sys.stderr)
         return 2
     return COMMANDS[argv[0]]()
 

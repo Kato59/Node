@@ -27,3 +27,11 @@ cosmic-ray.effective.toml
 .vscode/
 Thumbs.db
 .DS_Store
+
+# Performance measurements (scripts/perf.py): seed/run DBs, server logs, raw cProfile dumps
+.perf/
+*.prof
+# Only the summary reports that back the defense (baseline / after) are committed
+reports/*/*
+!reports/*/baseline*
+!reports/*/after*
