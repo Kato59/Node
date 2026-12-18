@@ -864,7 +864,7 @@ def _is_sqlite_exec(path: str, name: str) -> bool:
 # Categories of the "where does the time go" table (they may overlap: fintrack/logs.py is both
 # logging and fintrack code), matched on cProfile's (file, function name).
 _BUCKETS: list[tuple[str, Callable[[str, str], bool]]] = [
-    ("SQLite execute/fetch/commit (включно з очікуванням busy-lock)", _is_sqlite_exec),
+    ("SQLite execute/fetch/commit (CPU у C-коді SQLite)", _is_sqlite_exec),
     (
         "SQLite connect/close",
         lambda f, n: "_sqlite3.connect" in n or ("close" in n and "sqlite3.Connection" in n),
