@@ -13,12 +13,13 @@ Python 3.12+ · FastAPI · Pydantic v2 · SQLite · Uvicorn
 src/fintrack/
 ├── api/        # FastAPI-роутери, Pydantic DTO, залежності (не імпортує storage)
 ├── domain/     # сутності, бізнес-правила, порти-Protocol (без FastAPI/Pydantic/SQLite)
-├── storage/    # реалізації портів: memory.py, sqlite.py (+ міграції), maintenance.py (індекси/дані/seed)
+├── storage/    # реалізації портів: memory.py, sqlite.py (SQL і репозиторії поверх fintrack_store), maintenance.py
 ├── migrations/ # NNNN_*.sql — DDL на старті; indexes.sql, data/NNNN_*.sql, seed.sql — окремі кроки
 ├── ops.py      # CLI `python -m fintrack.ops {indexes|data|seed}`
 ├── context.py  # bp_id / actor_id у contextvars
 ├── logs.py     # JSON-логер із фільтром контексту
-└── main.py     # composition root: звʼязує storage з api; ASGI-застосунок `app`
+└── main.py     # composition root: збирає fintrack_store.Store і storage, звʼязує з api; ASGI-застосунок `app`
+packages/fintrack-store/  # бібліотека SQLite unit of work: транзакції, ретраї, з'єднання, міграції (py.typed, DI через конструктор)
 tests/          # unit (models), інтеграційні (API + SQLite), E2E (uvicorn), архітектурні межі
 scripts/check.py  # кросплатформний раннер: setup | lint | test | check | mutation | build | docker-build
 scripts/commit_lint.py, scripts/smoke_stage.py  # те, що запускають CI (`commits`) і CD (smoke)
@@ -29,13 +30,13 @@ standards/      # інженерні стандарти (spec, ADR, DoD, пер�
 adr/            # архітектурні рішення (MADR)
 ai/             # промпти, з якими створювався проєкт
 ```
-Правило залежностей: `api → domain ← storage` ([ADR-0002](adr/0002-modular-structure.md)).
+Правило залежностей: `api → domain ← storage → fintrack_store` ([ADR-0002](adr/0002-modular-structure.md)); `fintrack_store` не імпортує `fintrack`, а `fintrack` — лише її публічний `__all__`, і лише `main.py` створює `Store`/`SqliteConnector`/`RetryPolicy` ([ADR-0007](adr/0007-fintrack-store-boundary-and-di.md); перевіряє `tests/test_architecture.py`).
 
 ## Швидкий старт
 Потрібен Python 3.12+ та Git. Працює в PowerShell, cmd і Git Bash.
 
 ```bash
-python scripts/check.py setup   # .venv + pip install -e .[dev] + git config core.hooksPath .githooks
+python scripts/check.py setup   # .venv + pip install -e packages/fintrack-store -e .[dev] + git config core.hooksPath .githooks
 python scripts/check.py check   # усі перевірки однією командою
 ```
 Якщо встановлено `make`: `make setup`, `make lint`, `make test`, `make check`, `make mutation`, `make build`, `make docker-build`.
@@ -68,7 +69,7 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 | `python scripts/check.py lint` | `ruff format --check`, `ruff check`, `mypy --strict` |
 | `python scripts/check.py test` | імпорт пакета, `pytest` (unit + інтеграційні + E2E) зі звітом покриття, 100% line + branch для `domain/models.py` |
 | `python scripts/check.py check` | усе разом; те саме запускає pre-commit хук |
-| `python scripts/check.py build` | wheel у `dist/` + перевірка, що в ньому є міграції |
+| `python scripts/check.py build` | wheels `fintrack` і `fintrack-store` у `dist/` + перевірка, що в них є міграції та `py.typed` |
 | `python scripts/check.py docker-build` | `docker build --build-arg GIT_SHA=<HEAD>` → `fintrack:local` (потрібен Docker; не входить у `check`) |
 | `python scripts/check.py mutation` | мутаційне тестування `cosmic-ray` для `domain/models.py` і `domain/services.py`; падає, якщо mutation score < 90% (не входить у `check`) |
 
@@ -86,6 +87,13 @@ curl -X POST localhost:8000/accounts -H "X-Actor-Id: alice" -H "Content-Type: ap
 - **CD** (`.github/workflows/cd.yml`): після зеленого CI на push у `main` — `flyctl deploy --remote-only --build-arg GIT_SHA=<sha>` (без SSH), далі `scripts/smoke_stage.py` перевіряє живий стейдж: `/health = 200`, `/version.sha` = задеплоєний SHA. Без секрету `FLY_API_TOKEN` деплой пропускається з попередженням.
 - **Одноразове налаштування staging** (локально, власник): `fly apps create fintrack-staging`, `fly volumes create fintrack_data --region fra --size 1 -a fintrack-staging`, `fly tokens create deploy -x 999999h -a fintrack-staging` → GitHub secret `FLY_API_TOKEN`; за іншої назви застосунку змінити `app` у `fly.toml` і задати repository variable `STAGE_URL`.
 - Вибір платформи і компроміси (rolling замість blue-green для SQLite на одному volume) — [ADR-0006](adr/0006-cicd-and-staging-hosting.md).
+
+## Продуктивність (Завдання 5)
+```bash
+python scripts/check.py load --label after-w25 --workers 25   # або: make load ARGS="..."; 3 прогони × 30 с → reports/load/
+python scripts/check.py profile --label after --workers 25    # cProfile → reports/profile/, EXPLAIN QUERY PLAN → reports/db/
+```
+Висновки базової лінії — [`reports/baseline-summary.md`](reports/baseline-summary.md), порівняння до/після — [`reports/after-summary.md`](reports/after-summary.md). Заміри чутливі до стану машини (інші процеси, план живлення): для порівняння версій чергуйте прогони A/B. Вибір інструментів — [ADR-0008](adr/0008-performance-measurement-tooling.md).
 
 ## Відомі обмеження
 - Starlette рекомендує `httpx2` замість `httpx` для `TestClient`. За вимогою ітерації лишаємо `httpx`; попередження придушене точковим фільтром у `pyproject.toml` (решта попереджень у тестах — помилки).

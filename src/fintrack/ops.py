@@ -14,6 +14,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from fintrack.logs import configure_logging
+from fintrack.main import build_database
 from fintrack.storage.maintenance import apply_data_migrations, create_indexes, seed
 from fintrack.storage.sqlite import SqliteDatabase, StorageStartupError
 
@@ -47,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging()
     path = args.db or os.environ.get(DB_PATH_ENV, DEFAULT_DB_PATH)
     try:
-        db = SqliteDatabase.open(path)
+        db = build_database(path)
     except StorageStartupError as exc:
         print(f"fintrack.ops: {exc}", file=sys.stderr)
         return 1

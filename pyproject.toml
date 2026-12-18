@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    # Local library (packages/fintrack-store, ADR-0007): installed from that path by
+    # `scripts/check.py setup` and built next to fintrack in the Docker image.
+    "fintrack-store>=0.1,<0.2",
     "pydantic>=2.7",
     "uvicorn>=0.30",
 ]
@@ -34,7 +37,7 @@ fintrack = ["py.typed", "migrations/*.sql", "migrations/data/*.sql"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "scripts"]
+src = ["src", "tests", "scripts", "packages/fintrack-store/src", "packages/fintrack-store/tests"]
 
 [tool.ruff.lint]
 select = [
@@ -49,6 +52,13 @@ select = [
     "RUF",     # ruff-specific
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["fintrack", "fintrack_store"]
+
+[tool.ruff.lint.per-file-ignores]
+# Report templates are written in Ukrainian: Cyrillic letters are intended, not look-alikes.
+"scripts/perf.py" = ["RUF001", "RUF002", "RUF003"]
+
 [tool.ruff.format]
 quote-style = "double"
 
@@ -56,13 +66,13 @@ quote-style = "double"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-mypy_path = "src"
-files = ["src", "tests", "scripts"]
+mypy_path = ["src", "packages/fintrack-store/src"]
+files = ["src", "tests", "scripts", "packages/fintrack-store/src", "packages/fintrack-store/tests"]
 warn_unreachable = true
 
 # --- Pytest -------------------------------------------------------------------
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages/fintrack-store/tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "smoke: fast checks that the skeleton is wired correctly",

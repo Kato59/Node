@@ -1,4 +1,5 @@
-# Only pyproject.toml, README.md, src/ and docker-entrypoint.sh are needed in the image.
+# Only pyproject.toml, README.md, src/, packages/fintrack-store (without its tests) and
+# docker-entrypoint.sh are needed in the image.
 .git
 .github
 .githooks
@@ -26,3 +27,6 @@ dist
 *.sqlite3
 cosmic-ray*.toml
 fly.toml
+packages/*/tests
+reports
+.perf

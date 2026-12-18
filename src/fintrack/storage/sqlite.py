@@ -1,19 +1,18 @@
-"""SQLite storage (stage B): DDL migrations, unit of work, repositories, retries, error mapping.
+"""SQLite storage (stage B): repositories and the domain ``UnitOfWork`` over ``fintrack_store``.
 
-All SQL and all DB transactions of FinTrack live here. One connection per unit of work
-(``BEGIN IMMEDIATE`` … ``COMMIT``/``ROLLBACK``), WAL journal, ``foreign_keys = ON``.
-Transient ``database is locked/busy`` errors are retried with backoff, then reported
-as ``StorageUnavailableError`` (HTTP 503). Every statement is logged with its result;
-``bp_id`` is added by the log filter.
+The SQL of FinTrack (schema mapping, queries) lives here; the generic SQLite mechanics —
+connection factory, ``BEGIN IMMEDIATE`` … ``COMMIT``/``ROLLBACK``, retries of transient
+``database is locked/busy`` errors, numbered migrations — live in the ``fintrack_store``
+library (ADR-0007). This module only uses its public API and translates its errors into
+domain errors (``ConflictError``, ``ValidationError``, ``StorageUnavailableError`` → HTTP 503).
+Dependencies (store, connector) are injected; they are assembled in ``fintrack.main``.
 """
 
 import json
 import logging
-import re
 import sqlite3
-import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -30,182 +29,53 @@ from fintrack.domain.models import (
     Transaction,
     TransactionResult,
 )
+from fintrack_store import (
+    IntegrityViolationError,
+    SqliteConnector,
+    Store,
+    StoreError,
+    StoreUnavailableError,
+    apply_migrations,
+    load_migrations,
+)
+from fintrack_store import (
+    Transaction as StoreTransaction,
+)
 
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
-_MIGRATION_FILE = re.compile(r"^(?P<version>\d{4})_[a-z0-9_]+\.sql$")
 type MigrationTable = Literal["schema_migrations", "data_migrations"]
-
-_TRANSIENT = ("locked", "busy")
 
 
 class StorageStartupError(RuntimeError):
     """The database could not be opened or verified at startup (fail-fast)."""
 
 
-# --- numbered migrations ---------------------------------------------------------
-@dataclass(frozen=True, slots=True)
-class Migration:
-    version: str  # the 4-digit prefix of the file name, e.g. "0001"
-    name: str  # file name, for logs
-    sql: str
-
-
-def load_migrations(directory: Path) -> list[Migration]:
-    """``NNNN_name.sql`` files of ``directory``, ordered by version.
-
-    Other files (``indexes.sql``, ``seed.sql``) are ignored, but a file that starts with a
-    digit and does not match ``NNNN_[a-z0-9_]+.sql``, or a repeated version, is an error:
-    a mistyped migration must stop startup, not be silently skipped.
-    """
-    found: dict[str, Migration] = {}
-    for path in sorted(directory.glob("*.sql")):
-        match = _MIGRATION_FILE.fullmatch(path.name)
-        if match is None:
-            if path.name[:1].isdigit():
-                raise StorageStartupError(f"Bad migration file name: {path.name!r}")
-            continue
-        version = match["version"]
-        if version in found:
-            raise StorageStartupError(
-                f"Duplicate migration version {version}: {found[version].name}, {path.name}"
-            )
-        found[version] = Migration(version, path.name, path.read_text(encoding="utf-8"))
-    return [found[version] for version in sorted(found)]
-
-
-def split_statements(sql: str) -> list[str]:
-    """Split a script into statements (``sqlite3.complete_statement`` respects quotes)."""
-    statements: list[str] = []
-    buffer = ""
-    for line in sql.splitlines(keepends=True):
-        buffer += line
-        if sqlite3.complete_statement(buffer):
-            statements.append(buffer.strip())
-            buffer = ""
-    leftover = [
-        line for line in buffer.splitlines() if line.strip() and not line.strip().startswith("--")
-    ]
-    if leftover:
-        raise StorageStartupError(f"Incomplete SQL statement: {' '.join(leftover)[:80]!r}")
-    return statements
-
-
-def run_script(conn: sqlite3.Connection, sql: str) -> None:
-    """Run every statement of ``sql`` in one ``BEGIN IMMEDIATE`` transaction (all or nothing).
-
-    Unlike ``executescript``, this never commits a transaction behind our back.
-    """
-    conn.execute("BEGIN IMMEDIATE")
+@contextmanager
+def _domain_errors() -> Iterator[None]:
+    """Translate ``fintrack_store`` errors into domain errors (the API maps those to HTTP)."""
     try:
-        for statement in split_statements(sql):
-            conn.execute(statement)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.rollback()
-        raise
-
-
-def apply_migrations(
-    conn: sqlite3.Connection, migrations: Sequence[Migration], table: MigrationTable
-) -> list[str]:
-    """Apply the migrations not yet recorded in ``table``, in order; return their versions.
-
-    Each migration and its bookkeeping row commit together (``BEGIN IMMEDIATE``), and the
-    "already applied?" check runs under that write lock, so two processes starting at once
-    apply each migration exactly once. A failing migration rolls back and is raised.
-    """
-    conn.execute(
-        f"CREATE TABLE IF NOT EXISTS {table} (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-    )
-    applied: list[str] = []
-    for migration in migrations:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            done = conn.execute(
-                f"SELECT 1 FROM {table} WHERE version = ?", (migration.version,)
-            ).fetchone()
-            if done is None:
-                for statement in split_statements(migration.sql):
-                    conn.execute(statement)
-                conn.execute(
-                    f"INSERT INTO {table} (version, applied_at) "
-                    "VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    (migration.version,),
-                )
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.rollback()
-            logger.critical("migration failed", extra={"table": table, "migration": migration.name})
-            raise
-        if done is None:
-            applied.append(migration.version)
-            logger.info("migration applied", extra={"table": table, "migration": migration.name})
-    return applied
-
-
-@dataclass(frozen=True)
-class RetryPolicy:
-    """Backoff between attempts on transient errors: len(delays) retries after the first try."""
-
-    delays: Sequence[float] = (0.05, 0.1, 0.2)
-    sleep: Callable[[float], None] = field(default=time.sleep)
-
-
-def _integrity_error(exc: sqlite3.IntegrityError) -> Exception:
-    if "UNIQUE" in str(exc):
-        return ConflictError("Resource already exists")
-    return ValidationError("Data violates a storage constraint")
-
-
-def _with_retries[T](op: str, action: Callable[[], T], policy: RetryPolicy) -> T:
-    """Run ``action``; retry transient errors, map the rest to domain errors."""
-    for attempt, delay in enumerate((*policy.delays, None), start=1):
-        try:
-            return action()
-        except sqlite3.IntegrityError as exc:
-            logger.warning("db integrity error", extra={"op": op, "error": str(exc)})
-            raise _integrity_error(exc) from exc
-        except sqlite3.OperationalError as exc:
-            transient = any(word in str(exc).lower() for word in _TRANSIENT)
-            if transient and delay is not None:
-                logger.warning(
-                    "db busy, retrying",
-                    extra={"op": op, "attempt": attempt, "delay_ms": int(delay * 1000)},
-                )
-                policy.sleep(delay)
-                continue
-            logger.error("db unavailable", extra={"op": op, "attempt": attempt, "error": str(exc)})
-            raise StorageUnavailableError("Storage is temporarily unavailable") from exc
-        except sqlite3.Error as exc:
-            logger.error("db error", extra={"op": op, "error": str(exc)})
-            raise StorageUnavailableError("Storage is temporarily unavailable") from exc
-    raise AssertionError("unreachable")
+        yield
+    except IntegrityViolationError as exc:
+        if exc.unique:
+            raise ConflictError("Resource already exists") from exc
+        raise ValidationError("Data violates a storage constraint") from exc
+    except StoreUnavailableError as exc:
+        raise StorageUnavailableError("Storage is temporarily unavailable") from exc
 
 
 class _Session:
-    """The connection of one unit of work; the only place statements are executed."""
+    """The active store transaction of one unit of work, seen through domain errors."""
 
-    def __init__(self, policy: RetryPolicy) -> None:
-        self.policy = policy
-        self.conn: sqlite3.Connection | None = None
+    def __init__(self) -> None:
+        self.tx: StoreTransaction | None = None
 
     def run(self, op: str, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
-        conn = self.conn
-        if conn is None:
+        if self.tx is None:
             raise RuntimeError("Unit of work is not active")
-        started = time.perf_counter()
-        rows = _with_retries(op, lambda: conn.execute(sql, params).fetchall(), self.policy)
-        logger.debug(
-            "db op",
-            extra={
-                "op": op,
-                "rows": len(rows),
-                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-            },
-        )
-        return rows
+        with _domain_errors():
+            return self.tx.run(op, sql, params)
 
 
 # --- Row mapping --------------------------------------------------------------------------
@@ -470,11 +340,12 @@ class SqliteIdempotencyStore:
 
 # --- Unit of work & database --------------------------------------------------------------
 class SqliteUnitOfWork:
-    """Implements ``fintrack.domain.ports.UnitOfWork`` with ``BEGIN IMMEDIATE``."""
+    """Implements ``fintrack.domain.ports.UnitOfWork`` over one ``fintrack_store`` transaction."""
 
-    def __init__(self, db: "SqliteDatabase") -> None:
-        self._db = db
-        self._session = _Session(db.retry)
+    def __init__(self, store: Store, *, read_only: bool = False) -> None:
+        self._store = store
+        self._read_only = read_only
+        self._session = _Session()
         self.accounts = SqliteAccountRepository(self._session)
         self.categories = SqliteCategoryRepository(self._session)
         self.transactions = SqliteTransactionRepository(self._session)
@@ -482,14 +353,9 @@ class SqliteUnitOfWork:
         self.idempotency = SqliteIdempotencyStore(self._session)
 
     def __enter__(self) -> "SqliteUnitOfWork":
-        conn = _with_retries("connect", self._db.connect, self._db.retry)
-        self._session.conn = conn
-        try:
-            # Takes the write lock up front: concurrent writers wait/retry here, not mid-way.
-            self._session.run("begin", "BEGIN IMMEDIATE")
-        except BaseException:
-            self._close()
-            raise
+        tx = self._store.transaction(read_only=self._read_only)
+        with _domain_errors():
+            self._session.tx = tx.__enter__()
         return self
 
     def __exit__(
@@ -498,103 +364,68 @@ class SqliteUnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        try:
-            if exc_type is None:
-                self._session.run("commit", "COMMIT")
-            else:
-                self._rollback(exc_type.__name__)
-        except BaseException:
-            self._rollback("commit failed")
-            raise
-        finally:
-            self._close()
-
-    def _rollback(self, reason: str) -> None:
-        conn = self._session.conn
-        if conn is None or not conn.in_transaction:
-            return
-        try:
-            conn.rollback()
-            logger.info("db rollback", extra={"reason": reason})
-        except sqlite3.Error:  # closing the connection discards the transaction anyway
-            logger.exception("db rollback failed", extra={"reason": reason})
-
-    def _close(self) -> None:
-        if self._session.conn is not None:
-            self._session.conn.close()
-            self._session.conn = None
+        tx, self._session.tx = self._session.tx, None
+        if tx is not None:
+            with _domain_errors():
+                tx.__exit__(exc_type, exc, tb)
 
 
 class SqliteDatabase:
-    """Database resource: create with ``open`` at startup; also a ``HealthProbe``."""
+    """Database resource: build with ``open`` at startup; also a ``HealthProbe``.
 
-    def __init__(
-        self, path: str, *, busy_timeout: float = 0.5, retry: RetryPolicy | None = None
-    ) -> None:
-        self.path = path
-        self.busy_timeout = busy_timeout
-        self.retry = retry or RetryPolicy()
+    Receives its dependencies — the ``fintrack_store.Store`` (runtime connections, retries,
+    clock, logger) and the ``SqliteConnector`` (startup connection that may create the
+    file) — from the composition root, ``fintrack.main.build_database``.
+    """
+
+    def __init__(self, store: Store, connector: SqliteConnector) -> None:
+        self._store = store
+        self._connector = connector
+
+    @property
+    def path(self) -> str:
+        return self._connector.path
 
     @classmethod
     def open(
         cls,
-        path: str,
+        store: Store,
+        connector: SqliteConnector,
         *,
-        busy_timeout: float = 0.5,
-        retry: RetryPolicy | None = None,
         migrations_dir: Path = MIGRATIONS_DIR,
     ) -> "SqliteDatabase":
-        """Open, configure, migrate and verify the database (startup; fail-fast).
+        """Create/configure the file, apply DDL migrations, verify (startup; fail-fast).
 
         Applies only the DDL migrations (``NNNN_*.sql``) before the app serves traffic —
         ``/health`` cannot be 200 until this returns. Indexes, data migrations and seed are
         separate steps (``python -m fintrack.ops``). Raises ``StorageStartupError``.
         """
-        db = cls(path, busy_timeout=busy_timeout, retry=retry)
-        migrations = load_migrations(migrations_dir)
+        path = connector.path
         try:
-            conn = db.connect(create=True)
+            migrations = load_migrations(migrations_dir)
+            conn = connector.bootstrap()
             try:
                 journal = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-                applied = apply_migrations(conn, migrations, "schema_migrations")
+                table: MigrationTable = "schema_migrations"
+                applied = apply_migrations(conn, migrations, table, logger=logger)
                 conn.execute("SELECT 1").fetchone()
             finally:
                 conn.close()
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, StoreError) as exc:
             logger.critical("db startup failed", extra={"path": path, "error": str(exc)})
             raise StorageStartupError(f"Cannot open SQLite database {path!r}: {exc}") from exc
         logger.info(
             "db ready",
             extra={"path": path, "journal_mode": journal, "migrations_applied": applied},
         )
-        return db
+        return cls(store, connector)
 
-    def connect(self, *, create: bool = False) -> sqlite3.Connection:
-        """Connect to the database; only startup (``create=True``) may create the file.
+    def connect(self) -> sqlite3.Connection:
+        """A raw runtime connection, for maintenance steps (``fintrack.ops``); caller closes."""
+        return self._store.connect()
 
-        Runtime connections use ``mode=rw``: if the file disappears while the app runs,
-        requests and ``/health`` fail (503) instead of silently starting an empty database.
-        """
-        target, uri = self.path, False
-        if not create and self.path != ":memory:" and not self.path.startswith("file:"):
-            target, uri = f"{Path(self.path).absolute().as_uri()}?mode=rw", True
-        # isolation_level=None: no implicit transactions; the unit of work issues BEGIN itself.
-        conn = sqlite3.connect(target, timeout=self.busy_timeout, isolation_level=None, uri=uri)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
-
-    def unit_of_work(self) -> SqliteUnitOfWork:
-        return SqliteUnitOfWork(self)
+    def unit_of_work(self, *, read_only: bool = False) -> SqliteUnitOfWork:
+        return SqliteUnitOfWork(self._store, read_only=read_only)
 
     def ping(self) -> bool:
-        try:
-            conn = self.connect()
-            try:
-                conn.execute("SELECT 1").fetchone()
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            logger.warning("db ping failed", extra={"path": self.path})
-            return False
-        return True
+        return self._store.ping()

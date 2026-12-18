@@ -1,9 +1,11 @@
 """SQLite storage (stage B): schema, spending, fail-fast, rollback, retries, error mapping."""
 
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
@@ -22,14 +24,15 @@ from fintrack.domain.services import (
     NewTransaction,
     TransactionService,
 )
+from fintrack.main import STORAGE_LOGGER, build_database
 from fintrack.storage.maintenance import create_indexes
 from fintrack.storage.sqlite import (
-    RetryPolicy,
     SqliteDatabase,
     SqliteIdempotencyStore,
     StorageStartupError,
     _month_range,
 )
+from fintrack_store import RetryPolicy, SqliteConnector, Store
 from tests.conftest import LogLines
 
 DAY = date(2026, 12, 8)
@@ -37,7 +40,19 @@ DAY = date(2026, 12, 8)
 
 @pytest.fixture
 def db(tmp_path: Path) -> SqliteDatabase:
-    return SqliteDatabase.open(str(tmp_path / "fintrack.db"), retry=RetryPolicy(delays=(0, 0, 0)))
+    # busy_timeout=0: a held lock fails at once, so the retry tests do not wait.
+    path = str(tmp_path / "fintrack.db")
+    return build_database(path, busy_timeout=0, retry=RetryPolicy(delays=(0, 0, 0)))
+
+
+def _attached(path: str, retry: RetryPolicy) -> SqliteDatabase:
+    """The same file with other injected dependencies, without the startup step (which would
+    itself wait for a held lock): what DI makes possible."""
+    connector = SqliteConnector(path, busy_timeout=0)
+    store = Store(
+        connector, retry=retry, clock=time.perf_counter, logger=logging.getLogger(STORAGE_LOGGER)
+    )
+    return SqliteDatabase(store, connector)
 
 
 @pytest.fixture
@@ -45,7 +60,6 @@ def locked(db: SqliteDatabase) -> Iterator[sqlite3.Connection]:
     """Another writer holding the write lock, as a concurrent process would."""
     other = sqlite3.connect(db.path, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
-    db.busy_timeout = 0
     yield other
     other.rollback()
     other.close()
@@ -69,7 +83,7 @@ def test_startup_configures_wal_fk_and_schema(db: SqliteDatabase) -> None:
 
 def test_startup_fails_fast_on_bad_path(tmp_path: Path) -> None:
     with pytest.raises(StorageStartupError):
-        SqliteDatabase.open(str(tmp_path / "missing-dir" / "x.db"))
+        build_database(str(tmp_path / "missing-dir" / "x.db"))
 
 
 def test_app_process_exits_when_db_unavailable(tmp_path: Path) -> None:
@@ -158,7 +172,7 @@ def test_idempotent_replay_survives_reconnect(db: SqliteDatabase) -> None:
     command = _seed(db)
     first = TransactionService(db.unit_of_work, "alice").create(command, "key")
 
-    reopened = SqliteDatabase.open(db.path)
+    reopened = build_database(db.path)
     replay = TransactionService(reopened.unit_of_work, "alice").create(command, "key")
 
     assert replay == first
@@ -180,7 +194,7 @@ def test_locked_db_retries_then_unavailable(
     db: SqliteDatabase, locked: sqlite3.Connection, log_lines: LogLines
 ) -> None:
     sleeps: list[float] = []
-    db.retry = RetryPolicy(delays=(0.05, 0.1, 0.2), sleep=sleeps.append)
+    db = _attached(db.path, RetryPolicy(delays=(0.05, 0.1, 0.2), sleep=sleeps.append))
 
     with pytest.raises(StorageUnavailableError), db.unit_of_work():
         pass
@@ -191,7 +205,7 @@ def test_locked_db_retries_then_unavailable(
 
 
 def test_retry_succeeds_when_lock_released(db: SqliteDatabase, locked: sqlite3.Connection) -> None:
-    db.retry = RetryPolicy(delays=(0, 0, 0), sleep=lambda _: locked.rollback())
+    db = _attached(db.path, RetryPolicy(delays=(0, 0, 0), sleep=lambda _: locked.rollback()))
 
     with db.unit_of_work() as uow:
         assert uow.accounts.list_by_owner("alice") == []
@@ -202,8 +216,10 @@ def test_api_returns_503_with_retry_after_and_logs_bp_id(
 ) -> None:
     client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
 
-    response = client.get(
-        "/accounts", headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-503"}
+    response = client.post(
+        "/accounts",
+        json={"name": "Main", "currency": "UAH"},
+        headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-503"},
     )
 
     assert response.status_code == 503
@@ -216,6 +232,21 @@ def test_api_returns_503_with_retry_after_and_logs_bp_id(
     db_lines = [line for line in log_lines() if line["logger"] == "fintrack.storage.sqlite"]
     assert len([line for line in db_lines if line["msg"] == "db busy, retrying"]) == 3
     assert {line["bp_id"] for line in db_lines} == {"bp-503"}
+
+
+def test_reads_are_served_while_another_writer_holds_the_lock(
+    db: SqliteDatabase, locked: sqlite3.Connection
+) -> None:
+    """ADR-0007: read-only units of work use BEGIN DEFERRED, so a held write lock (the
+    baseline's main wait) does not delay or fail GET requests."""
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+    headers = {"X-Actor-Id": "alice"}
+
+    reads = [client.get(url, headers=headers) for url in ("/accounts", "/transactions")]
+    write = client.post("/accounts", json={"name": "Main", "currency": "UAH"}, headers=headers)
+
+    assert [r.status_code for r in reads] == [200, 200]
+    assert write.status_code == 503
 
 
 def test_db_operations_logged_with_bp_id(db: SqliteDatabase, log_lines: LogLines) -> None:
@@ -234,7 +265,7 @@ def test_db_operations_logged_with_bp_id(db: SqliteDatabase, log_lines: LogLines
 
 
 def test_health_reports_unavailable_db(tmp_path: Path) -> None:
-    assert not SqliteDatabase(str(tmp_path / "missing-dir" / "x.db")).ping()
+    assert not _attached(str(tmp_path / "missing-dir" / "x.db"), RetryPolicy()).ping()
 
 
 def test_db_file_lost_at_runtime_gives_503_and_is_not_recreated(db: SqliteDatabase) -> None:
@@ -278,20 +309,18 @@ def test_month_range_is_half_open(month: str, expected: tuple[str, str]) -> None
 
 
 @pytest.mark.parametrize("url", ["/accounts", "/categories", "/transactions", "/budgets"])
-def test_list_endpoints_have_no_n_plus_1(
-    db: SqliteDatabase, monkeypatch: pytest.MonkeyPatch, url: str
-) -> None:
+def test_list_endpoints_have_no_n_plus_1(db: SqliteDatabase, url: str) -> None:
     """The SQL statement count of a list request does not grow with the number of rows."""
-    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
     statements: list[str] = []
-    connect = SqliteDatabase.connect
+    connector = SqliteConnector(db.path)
 
-    def traced(self: SqliteDatabase, *, create: bool = False) -> sqlite3.Connection:
-        conn = connect(self, create=create)
+    def traced() -> sqlite3.Connection:  # an injected connection factory that traces SQL
+        conn = connector()
         conn.set_trace_callback(statements.append)
         return conn
 
-    monkeypatch.setattr(SqliteDatabase, "connect", traced)
+    traced_db = build_database(db.path, connect=traced)
+    client = TestClient(create_app(health_probe=traced_db, uow_factory=traced_db.unit_of_work))
 
     def seed_and_count(n: int) -> int:
         for i in range(n):

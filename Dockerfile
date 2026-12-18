@@ -7,7 +7,9 @@ FROM python:3.12-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip wheel --no-cache-dir --wheel-dir /wheels .
+COPY packages/fintrack-store ./packages/fintrack-store
+# Both local projects in one resolve: fintrack's `fintrack-store` dependency is the local one.
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ./packages/fintrack-store .
 
 # --- runtime ------------------------------------------------------------------
 FROM python:3.12-slim

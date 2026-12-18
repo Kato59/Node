@@ -21,14 +21,10 @@ from fintrack.domain.services import (
     NewTransaction,
     TransactionService,
 )
+from fintrack.main import build_database
 from fintrack.storage.maintenance import apply_data_migrations, create_indexes, seed
-from fintrack.storage.sqlite import (
-    MIGRATIONS_DIR,
-    SqliteDatabase,
-    StorageStartupError,
-    load_migrations,
-    split_statements,
-)
+from fintrack.storage.sqlite import MIGRATIONS_DIR, StorageStartupError
+from fintrack_store import StoreStartupError, load_migrations, split_statements
 from tests.conftest import LogLines
 
 INDEXES = {"account_owner", "transaction_category_date"}
@@ -85,7 +81,7 @@ def _write(directory: Path, files: dict[str, str]) -> Path:
 def test_startup_applies_ddl_only_and_records_version(tmp_path: Path) -> None:
     path = tmp_path / "fintrack.db"
 
-    SqliteDatabase.open(str(path))
+    build_database(str(path))
 
     assert TABLES | {"schema_migrations"} <= _names(path, "table")
     assert "data_migrations" not in _names(path, "table")  # data step did not run
@@ -96,10 +92,10 @@ def test_startup_applies_ddl_only_and_records_version(tmp_path: Path) -> None:
 
 def test_restart_is_idempotent(tmp_path: Path, log_lines: LogLines) -> None:
     path = tmp_path / "fintrack.db"
-    SqliteDatabase.open(str(path))
+    build_database(str(path))
     first = _rows(path, "SELECT version, applied_at FROM schema_migrations")
 
-    SqliteDatabase.open(str(path))
+    build_database(str(path))
 
     assert _rows(path, "SELECT version, applied_at FROM schema_migrations") == first
     ready = [line for line in log_lines() if line["msg"] == "db ready"]
@@ -117,10 +113,10 @@ def test_migrations_apply_in_version_order_and_only_new_ones(tmp_path: Path) -> 
         },
     )
     path = tmp_path / "fintrack.db"
-    SqliteDatabase.open(str(path), migrations_dir=migrations)
+    build_database(str(path), migrations_dir=migrations)
 
     _write(migrations, {"0003_add_index_free_table.sql": "CREATE TABLE other (id INTEGER);"})
-    SqliteDatabase.open(str(path), migrations_dir=migrations)
+    build_database(str(path), migrations_dir=migrations)
 
     assert _rows(path, "SELECT version FROM schema_migrations ORDER BY applied_at, version") == [
         ("0001",),
@@ -141,7 +137,7 @@ def test_failing_migration_rolls_back_and_stops_startup(tmp_path: Path) -> None:
     path = tmp_path / "fintrack.db"
 
     with pytest.raises(StorageStartupError):
-        SqliteDatabase.open(str(path), migrations_dir=migrations)
+        build_database(str(path), migrations_dir=migrations)
 
     assert _rows(path, "SELECT version FROM schema_migrations") == [("0001",)]
     assert "b" not in _names(path, "table")  # 0002 is all or nothing
@@ -159,7 +155,7 @@ def test_bad_or_duplicate_migration_files_stop_startup(
     tmp_path: Path, files: dict[str, str]
 ) -> None:
     with pytest.raises(StorageStartupError):
-        SqliteDatabase.open(str(tmp_path / "x.db"), migrations_dir=_write(tmp_path / "m", files))
+        build_database(str(tmp_path / "x.db"), migrations_dir=_write(tmp_path / "m", files))
 
 
 def test_legacy_database_is_adopted_without_losing_data(tmp_path: Path) -> None:
@@ -167,7 +163,7 @@ def test_legacy_database_is_adopted_without_losing_data(tmp_path: Path) -> None:
     with sqlite3.connect(path) as conn:
         conn.executescript(LEGACY_SCHEMA)
 
-    db = SqliteDatabase.open(str(path))
+    db = build_database(str(path))
 
     assert _rows(path, "SELECT version FROM schema_migrations") == [("0001",)]
     assert [a.name for a in AccountService(db.unit_of_work, "alice").list_all()] == ["Old"]
@@ -188,13 +184,13 @@ def test_split_statements_respects_quotes_and_comments() -> None:
         "-- a; comment\nINSERT INTO t VALUES ('x;y');",
         "SELECT 1; -- trailing",
     ]
-    with pytest.raises(StorageStartupError):
+    with pytest.raises(StoreStartupError):
         split_statements("SELECT 1;\nSELECT 2")
 
 
 # --- the app works without the separate steps -------------------------------------
 def test_app_works_without_indexes(tmp_path: Path) -> None:
-    db = SqliteDatabase.open(str(tmp_path / "fintrack.db"))
+    db = build_database(str(tmp_path / "fintrack.db"))
     account = AccountService(db.unit_of_work, "alice").create("Main", "UAH")
     category = CategoryService(db.unit_of_work, "alice").create("Food")
     BudgetService(db.unit_of_work, "alice").set(category.id, "2026-12", Decimal("100"), "UAH")
@@ -220,7 +216,7 @@ def test_ops_indexes_creates_indexes_idempotently(tmp_path: Path) -> None:
 
 def test_ops_data_applies_data_migrations_once(tmp_path: Path) -> None:
     path = tmp_path / "fintrack.db"
-    db = SqliteDatabase.open(str(path))
+    db = build_database(str(path))
     with sqlite3.connect(path) as conn:  # a row written past the domain validation
         conn.execute("INSERT INTO account (owner_id, name, currency) VALUES ('bob', 'B', 'usd')")
 
@@ -233,7 +229,7 @@ def test_ops_data_applies_data_migrations_once(tmp_path: Path) -> None:
 
 def test_ops_seed_is_idempotent_and_never_runs_at_startup(tmp_path: Path) -> None:
     path = tmp_path / "fintrack.db"
-    db = SqliteDatabase.open(str(path))
+    db = build_database(str(path))
     assert AccountService(db.unit_of_work, "demo").list_all() == []
 
     assert ops.main(["seed", "--db", str(path)]) == 0
@@ -275,7 +271,7 @@ def test_ops_runs_as_module(tmp_path: Path) -> None:
 
 
 def test_create_indexes_on_open_database(tmp_path: Path) -> None:
-    db = SqliteDatabase.open(str(tmp_path / "fintrack.db"))
+    db = build_database(str(tmp_path / "fintrack.db"))
 
     create_indexes(db)
 

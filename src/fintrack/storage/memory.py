@@ -256,7 +256,8 @@ class InMemoryStore:
         self._tables = _Tables()
         self._lock = threading.RLock()
 
-    def unit_of_work(self) -> InMemoryUnitOfWork:
+    def unit_of_work(self, *, read_only: bool = False) -> InMemoryUnitOfWork:
+        """``read_only`` is accepted for the port; one lock serves reads and writes here."""
         return InMemoryUnitOfWork(self._tables, self._lock)
 
     def ping(self) -> bool:

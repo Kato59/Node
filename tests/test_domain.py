@@ -7,7 +7,18 @@ from decimal import Decimal
 import pytest
 
 from fintrack.domain.models import Account, Budget, Category, Transaction, month_of
-from fintrack.domain.services import HealthService, HealthState, NewTransaction, budget_status
+from fintrack.domain.ports import UnitOfWork
+from fintrack.domain.services import (
+    AccountService,
+    BudgetService,
+    CategoryService,
+    HealthService,
+    HealthState,
+    NewTransaction,
+    TransactionService,
+    budget_status,
+)
+from fintrack.storage.memory import InMemoryStore
 
 
 class _FakeSpending:
@@ -105,3 +116,43 @@ class _FakeProbe:
 @pytest.mark.parametrize(("alive", "state"), [(True, "ok"), (False, "unavailable")])
 def test_health_state_follows_probe(alive: bool, state: str) -> None:
     assert HealthService(_FakeProbe(alive)).check() == HealthState(state)
+
+
+# --- read-only units of work (ADR-0007: reads run without SQLite's write lock) ------------
+class _SpyFactory:
+    """Records the ``read_only`` flag of every unit of work a service opens."""
+
+    def __init__(self) -> None:
+        self.store = InMemoryStore()
+        self.flags: list[bool] = []
+
+    def __call__(self, *, read_only: bool = False) -> UnitOfWork:
+        self.flags.append(read_only)
+        return self.store.unit_of_work(read_only=read_only)
+
+
+def test_only_reading_operations_ask_for_read_only_units_of_work() -> None:
+    spy = _SpyFactory()
+    accounts, categories = AccountService(spy, "alice"), CategoryService(spy, "alice")
+    transactions, budgets = TransactionService(spy, "alice"), BudgetService(spy, "alice")
+    account = accounts.create("Main", "UAH")
+    category = categories.create("Food")
+    budgets.set(category.id, "2026-12", Decimal(100), "UAH")
+    command = NewTransaction(account.id, category.id, Decimal(1), date(2026, 12, 8))
+    created = transactions.create(command, "k1")
+    writes = spy.flags.copy()
+    spy.flags.clear()
+
+    accounts.get(account.id)
+    accounts.list_all()
+    categories.list_all()
+    transactions.list_all(month="2026-12")
+    budgets.list_all("2026-12")
+    budgets.status(category.id, "2026-12")
+    reads = spy.flags.copy()
+    spy.flags.clear()
+    transactions.delete(created.transaction.id)
+
+    assert writes == [False, False, False, False]
+    assert reads == [True] * 6
+    assert spy.flags == [False]

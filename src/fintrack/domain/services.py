@@ -84,11 +84,11 @@ class AccountService(_ActorScopedService):
         return account
 
     def get(self, account_id: int) -> Account:
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             return _owned_account(uow, self._actor_id, account_id)
 
     def list_all(self) -> list[Account]:
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             return uow.accounts.list_by_owner(self._actor_id)
 
 
@@ -103,7 +103,7 @@ class CategoryService(_ActorScopedService):
         return category
 
     def list_all(self) -> list[Category]:
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             return uow.categories.list_by_owner(self._actor_id)
 
 
@@ -172,7 +172,7 @@ class TransactionService(_ActorScopedService):
     ) -> list[Transaction]:
         if month is not None:
             validate_month(month)
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             if account_id is not None:
                 _owned_account(uow, self._actor_id, account_id)
             if category_id is not None:
@@ -225,12 +225,12 @@ class BudgetService(_ActorScopedService):
     def list_all(self, month: str | None = None) -> list[Budget]:
         if month is not None:
             validate_month(month)
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             return uow.budgets.list_by_owner(self._actor_id, month)
 
     def status(self, category_id: int, month: str) -> BudgetStatus:
         validate_month(month)
-        with self._uow() as uow:
+        with self._uow(read_only=True) as uow:
             _owned_category(uow, self._actor_id, category_id)
             status = _status_for(uow, category_id, month)
         if status is None:

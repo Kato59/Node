@@ -7,13 +7,8 @@ real database together with the schema. Run them with ``python -m fintrack.ops``
 
 import logging
 
-from fintrack.storage.sqlite import (
-    MIGRATIONS_DIR,
-    SqliteDatabase,
-    apply_migrations,
-    load_migrations,
-    run_script,
-)
+from fintrack.storage.sqlite import MIGRATIONS_DIR, MigrationTable, SqliteDatabase
+from fintrack_store import apply_migrations, load_migrations, run_script
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +26,9 @@ def apply_data_migrations(db: SqliteDatabase) -> list[str]:
     """Apply pending ``data/NNNN_*.sql`` migrations (tracked in ``data_migrations``)."""
     conn = db.connect()
     try:
-        applied = apply_migrations(conn, load_migrations(DATA_MIGRATIONS_DIR), "data_migrations")
+        table: MigrationTable = "data_migrations"
+        migrations = load_migrations(DATA_MIGRATIONS_DIR)
+        applied = apply_migrations(conn, migrations, table, logger=logger)
     finally:
         conn.close()
     logger.info("ops done", extra={"step": "data", "migrations_applied": applied})
