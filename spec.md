@@ -182,6 +182,7 @@ erDiagram
 - Контракт — `Protocol`-порти з `domain/ports.py`; бібліотека не імпортує `fintrack.api`/`fintrack.domain.services`.
 - DI лише через конструктор: фабрика з'єднань, `RetryPolicy`, clock, logger; без глобалів і без читання env усередині бібліотеки.
 - `fintrack` залежить від бібліотеки лише через composition root (`main.py`); `api` і `domain` її не імпортують (архітектурний тест).
+- Рішення (ADR-0007): у бібліотеці — загальний SQLite unit of work (з'єднання, транзакції, ретраї, міграції), SQL і репозиторії лишаються в `fintrack.storage.sqlite`; порт `UnitOfWorkFactory` приймає `read_only`, і такі unit of work ідуть як `BEGIN DEFERRED` без write-lock. Порівняння до/після — `reports/after-summary.md`.
 
 **Аудит «цифри vs висновки»:** кожен висновок у звіті посилається на конкретну цифру (прогін, ендпоінт, метрика, SHA); порівняння `baseline` → `after` на тому самому сценарії, обсязі даних і конкурентності; гіпотези, які цифри не підтвердили, явно позначаються як спростовані.
 
