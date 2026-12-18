@@ -10,10 +10,11 @@
 
 ## 3. Ключові рішення
 - Винесення `unit of work` у `packages/fintrack-store/` (`py.typed`, `mypy --strict`) із DI у composition root (`main.py`), описано в `adr/0007-fintrack-store-boundary-and-di.md`.
-- Фіксація інструментів замірів і правил A/B-порівняння в `adr/0008-...`.
+- Фіксація інструментів замірів і правил A/B-порівняння в `adr/0008-performance-measurement-tooling.md`.
 
 ## 4. Перевірка та версії
 - `python scripts/check.py check`: 303 passed, покриття 97% (`domain/models.py` — 100%).
 - Заміри «після»: `/version` `5a72a05` (staging до пушу — `fd43ced`).
 - Поточний `HEAD` (з AI-заметками): `74d2f8c`.
 - Останній коміт із кодом і тестами: `5369831`.
+
