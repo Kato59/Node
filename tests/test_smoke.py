@@ -8,9 +8,13 @@ from fastapi.testclient import TestClient
 import fintrack
 from fintrack.api.app import create_app
 from fintrack.storage.memory import InMemoryStore
-from fintrack.storage.sqlite import SqliteDatabase
 
 pytestmark = pytest.mark.smoke
+
+
+class _UpProbe:
+    def ping(self) -> bool:
+        return True
 
 
 class _DownProbe:
@@ -20,7 +24,14 @@ class _DownProbe:
 
 @pytest.mark.parametrize(
     "module",
-    ["fintrack", "fintrack.api", "fintrack.domain", "fintrack.storage", "fintrack.main"],
+    [
+        "fintrack",
+        "fintrack.api",
+        "fintrack.domain",
+        "fintrack.storage",
+        "fintrack.main",
+        "fintrack_store",
+    ],
 )
 def test_package_imports(module: str) -> None:
     importlib.import_module(module)
@@ -28,9 +39,7 @@ def test_package_imports(module: str) -> None:
 
 def test_health_ok() -> None:
     client = TestClient(
-        create_app(
-            health_probe=SqliteDatabase(":memory:"), uow_factory=InMemoryStore().unit_of_work
-        )
+        create_app(health_probe=_UpProbe(), uow_factory=InMemoryStore().unit_of_work)
     )
 
     response = client.get("/health")
@@ -51,11 +60,7 @@ def test_health_unavailable_when_storage_down() -> None:
 
 
 def _client() -> TestClient:
-    return TestClient(
-        create_app(
-            health_probe=SqliteDatabase(":memory:"), uow_factory=InMemoryStore().unit_of_work
-        )
-    )
+    return TestClient(create_app(health_probe=_UpProbe(), uow_factory=InMemoryStore().unit_of_work))
 
 
 def test_version_defaults_to_unknown_sha_without_actor(monkeypatch: pytest.MonkeyPatch) -> None:

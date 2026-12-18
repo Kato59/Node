@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fintrack-store"
+version = "0.1.0"
+description = "SQLite unit of work for FinTrack: transactions, retries, migrations; dependencies injected."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []  # standard library only (sqlite3, logging)
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+fintrack_store = ["py.typed"]

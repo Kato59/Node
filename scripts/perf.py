@@ -88,8 +88,8 @@ def actor_name(index: int) -> str:
 
 def seed(config: SeedConfig, *, force: bool = False) -> Path:
     """Create the seed DB once (deterministic for a given config); reuse it afterwards."""
+    from fintrack.main import build_database
     from fintrack.storage.maintenance import create_indexes
-    from fintrack.storage.sqlite import SqliteDatabase
 
     path = config.path
     if path.exists() and not force:
@@ -98,7 +98,7 @@ def seed(config: SeedConfig, *, force: bool = False) -> Path:
     for suffix in ("", "-wal", "-shm"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
     rng = random.Random(config.rng_seed)
-    db = SqliteDatabase.open(str(path))  # DDL migrations, exactly as the app at startup
+    db = build_database(str(path))  # DDL migrations, exactly as the app at startup
     conn = db.connect()
     try:
         conn.execute("BEGIN")
@@ -205,26 +205,29 @@ def rss_bytes() -> int:
 def instrument_unit_of_work(out: list[tuple[float, str, float]]) -> None:
     """Time every SQLite unit of work from the outside (no change to the app's code).
 
+    Wraps ``fintrack_store.SqliteConnector`` and ``fintrack_store.Transaction`` (the unit of
+    work since ADR-0007; before it, ``SqliteDatabase.connect``/``SqliteUnitOfWork`` — same
+    boundaries, so ``baseline`` and ``after`` measure the same thing).
     Records ``(wall_ts, kind, seconds)`` for ``connect`` (open + PRAGMA), ``begin_wait``
     (``BEGIN IMMEDIATE``: waiting for SQLite's write lock, busy-retries included) and ``held``
     (lock held: from BEGIN done to COMMIT/ROLLBACK done — the window that blocks the others).
     """
-    from fintrack.storage import sqlite as storage
+    import fintrack_store
 
-    connect = storage.SqliteDatabase.connect
-    enter = storage.SqliteUnitOfWork.__enter__
-    exit_ = storage.SqliteUnitOfWork.__exit__
+    connect = fintrack_store.SqliteConnector.__call__
+    enter = fintrack_store.Transaction.__enter__
+    exit_ = fintrack_store.Transaction.__exit__
     local = threading.local()
     started: dict[int, float] = {}
 
-    def timed_connect(self: storage.SqliteDatabase, *, create: bool = False) -> sqlite3.Connection:
+    def timed_connect(self: fintrack_store.SqliteConnector) -> sqlite3.Connection:
         t0 = time.perf_counter()
         try:
-            return connect(self, create=create)
+            return connect(self)
         finally:
             local.connect = time.perf_counter() - t0
 
-    def timed_enter(self: storage.SqliteUnitOfWork) -> storage.SqliteUnitOfWork:
+    def timed_enter(self: fintrack_store.Transaction) -> fintrack_store.Transaction:
         local.connect = 0.0
         t0 = time.perf_counter()
         result = enter(self)
@@ -234,7 +237,7 @@ def instrument_unit_of_work(out: list[tuple[float, str, float]]) -> None:
         started[id(self)] = t1
         return result
 
-    def timed_exit(self: storage.SqliteUnitOfWork, *exc: Any) -> None:
+    def timed_exit(self: fintrack_store.Transaction, *exc: Any) -> None:
         try:
             exit_(self, *exc)
         finally:
@@ -242,9 +245,11 @@ def instrument_unit_of_work(out: list[tuple[float, str, float]]) -> None:
             if t0 is not None:
                 out.append((time.time(), "held", time.perf_counter() - t0))
 
-    storage.SqliteDatabase.connect = timed_connect  # type: ignore[method-assign]
-    storage.SqliteUnitOfWork.__enter__ = timed_enter  # type: ignore[method-assign]
-    storage.SqliteUnitOfWork.__exit__ = timed_exit  # type: ignore[method-assign]
+    # Class-level wrappers of the library's public types (measurement only; Python cannot
+    # inject them through the app's composition root without changing it).
+    fintrack_store.SqliteConnector.__call__ = timed_connect  # type: ignore[method-assign]
+    fintrack_store.Transaction.__enter__ = timed_enter  # type: ignore[method-assign,assignment]
+    fintrack_store.Transaction.__exit__ = timed_exit  # type: ignore[method-assign]
 
 
 def serve(args: argparse.Namespace) -> int:
@@ -1068,9 +1073,9 @@ def capture(db_path: Path) -> list[Statement]:
         NewTransaction,
         TransactionService,
     )
-    from fintrack.storage.sqlite import SqliteDatabase
+    from fintrack.main import build_database
 
-    db = SqliteDatabase.open(str(db_path))
+    db = build_database(str(db_path))
     actor = actor_name(0)
     uow = db.unit_of_work
     accounts = AccountService(uow, actor).list_all()

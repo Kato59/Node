@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fintrack.api.app import create_app
+from fintrack.main import build_database
 from fintrack.storage.memory import InMemoryStore
 from fintrack.storage.sqlite import SqliteDatabase
 from tests.conftest import LogLines
@@ -20,9 +21,7 @@ AARON = {"X-Actor-Id": "aaron"}  # sorts before "alice"
 def client(request: pytest.FixtureRequest, tmp_path: Path) -> TestClient:
     """Every API scenario runs against both stage A (memory) and stage B (SQLite) storage."""
     store: InMemoryStore | SqliteDatabase = (
-        InMemoryStore()
-        if request.param == "memory"
-        else SqliteDatabase.open(str(tmp_path / "t.db"))
+        InMemoryStore() if request.param == "memory" else build_database(str(tmp_path / "t.db"))
     )
     return TestClient(create_app(health_probe=store, uow_factory=store.unit_of_work))
 

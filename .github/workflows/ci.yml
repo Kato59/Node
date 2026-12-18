@@ -32,8 +32,8 @@ jobs:
         run: .venv/bin/python -m ruff format --check .
       - name: ruff check
         run: .venv/bin/python -m ruff check .
-      - name: mypy --strict
-        run: .venv/bin/python -m mypy --strict src tests scripts
+      - name: mypy --strict (fintrack, fintrack-store, tests, scripts; files from pyproject)
+        run: .venv/bin/python -m mypy --strict
 
   test:
     runs-on: ubuntu-latest
@@ -72,7 +72,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wheel
-          path: dist/fintrack-*.whl
+          path: |
+            dist/fintrack-*.whl
+            dist/fintrack_store-*.whl
           retention-days: 7
 
   commits:

@@ -33,7 +33,11 @@ MUTATION_MAX_SURVIVAL_PCT = 10  # i.e. mutation score >= 90%
 # spec.md, «CI/CD»: CI job `build` (wheel + Docker image). The DDL migrations must ship in the
 # wheel, or the container would start without a schema.
 DIST = ROOT / "dist"
-WHEEL_MUST_CONTAIN = "fintrack/migrations/0001_initial_schema.sql"
+STORE_DIR = "packages/fintrack-store"  # the extracted library (ADR-0007)
+WHEEL_MUST_CONTAIN = {
+    "fintrack-": "fintrack/migrations/0001_initial_schema.sql",
+    "fintrack_store-": "fintrack_store/py.typed",
+}
 DOCKER_TAG = "fintrack:local"
 
 LINT_STEPS: list[tuple[str, list[str]]] = [
@@ -50,6 +54,7 @@ TEST_STEPS: list[tuple[str, list[str]]] = [
             "pytest",
             "-q",
             "--cov=fintrack",
+            "--cov=fintrack_store",
             "--cov-branch",
             "--cov-report=term-missing:skip-covered",
         ],
@@ -127,7 +132,11 @@ def setup() -> int:
         venv.create(VENV, with_pip=True)
     steps = [
         ("upgrade pip", [str(VENV_PY), "-m", "pip", "install", "-q", "--upgrade", "pip"]),
-        ("install fintrack[dev]", [str(VENV_PY), "-m", "pip", "install", "-q", "-e", ".[dev]"]),
+        (
+            "install fintrack-store + fintrack[dev]",
+            # One resolve: the local library satisfies fintrack's `fintrack-store` dependency.
+            [str(VENV_PY), "-m", "pip", "install", "-q", "-e", STORE_DIR, "-e", ".[dev]"],
+        ),
         ("enable git hooks", ["git", "config", "core.hooksPath", ".githooks"]),
     ]
     return 0 if all(_run(title, args) for title, args in steps) else 1
@@ -166,17 +175,23 @@ def mutation() -> int:
 
 
 def build() -> int:
-    """Build the fintrack wheel into ``dist/`` and check that it carries the migrations."""
-    for old in DIST.glob("fintrack-*.whl"):
+    """Build the fintrack and fintrack-store wheels into ``dist/`` and check their contents.
+
+    fintrack's wheel must carry the migrations (or the container starts without a schema);
+    fintrack-store's must carry ``py.typed`` (its typed contract).
+    """
+    for old in [*DIST.glob("fintrack-*.whl"), *DIST.glob("fintrack_store-*.whl")]:
         old.unlink()
-    title = "pip wheel fintrack -> dist/"
-    if _run_steps([(title, ["-m", "pip", "wheel", "-q", "--no-deps", "-w", str(DIST), "."])]):
+    title = "pip wheel fintrack-store + fintrack -> dist/"
+    args = ["-m", "pip", "wheel", "-q", "--no-deps", "-w", str(DIST), STORE_DIR, "."]
+    if _run_steps([(title, args)]):
         return 1
-    wheels = sorted(DIST.glob("fintrack-*.whl"))
-    if len(wheels) != 1 or WHEEL_MUST_CONTAIN not in zipfile.ZipFile(wheels[0]).namelist():
-        print(f"FAILED: {WHEEL_MUST_CONTAIN} missing from {wheels}", file=sys.stderr)
-        return 1
-    print(f"Built {wheels[0].name} (migrations included).")
+    for prefix, member in WHEEL_MUST_CONTAIN.items():
+        wheels = sorted(DIST.glob(f"{prefix}[0-9]*.whl"))
+        if len(wheels) != 1 or member not in zipfile.ZipFile(wheels[0]).namelist():
+            print(f"FAILED: {member} missing from {wheels}", file=sys.stderr)
+            return 1
+        print(f"Built {wheels[0].name} ({member} included).")
     return 0
 
 
