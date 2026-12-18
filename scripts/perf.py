@@ -2,7 +2,7 @@
 
 Usage:  python scripts/perf.py {seed|serve|load|profile|db} [options]
 
-* ``seed``    — deterministic SQLite with a realistic volume (``$FINTRACK_PERF_DIR/seed-*.db``):
+* ``seed``    — deterministic SQLite with a realistic volume (``.perf/seed-*.db``, git-ignored):
   the schema via ``SqliteDatabase.open``, rows via ``executemany``, then the ``indexes`` step.
 * ``serve``   — internal: runs ``fintrack.main:app`` under uvicorn in this process, samples its
   own CPU time and RSS into a JSONL file, optionally under ``cProfile``; stops on a stop-file
@@ -12,8 +12,7 @@ Usage:  python scripts/perf.py {seed|serve|load|profile|db} [options]
   ``reports/load/<label>-<ts>.{json,md}``: p50/p95/p99, RPS, errors, spread, CPU, RSS, SQLite
   lock retries from the server log.
 * ``profile`` — one run of the same load under ``cProfile`` (``py-spy`` too, if installed) →
-  ``reports/profile/<label>-<ts>.md``; the ``.prof`` stays in ``$FINTRACK_PERF_DIR``
-  (default: ``<tmp>/fintrack-perf``).
+  ``reports/profile/<label>-<ts>.md``; the ``.prof`` stays in ``.perf/``.
 * ``db``      — drives the domain services against a copy of the seed DB, records every SQL
   statement they execute, and reports ``EXPLAIN QUERY PLAN``, indexes, row counts, rows
   returned, SQLite VM steps and timings, with and without the ``indexes`` step →
@@ -38,7 +37,6 @@ import sqlite3
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections import Counter
@@ -52,11 +50,7 @@ from typing import Any
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-# Seed/run DBs, server logs, .prof dumps. Outside the repo by default: a synced folder
-# (OneDrive, Dropbox) rescans the SQLite file and WAL on every write and skews the numbers.
-PERF_DIR = Path(
-    os.environ.get("FINTRACK_PERF_DIR") or Path(tempfile.gettempdir()) / "fintrack-perf"
-)
+PERF_DIR = ROOT / ".perf"  # git-ignored: seed DBs, run DBs, server logs, .prof dumps
 REPORTS = ROOT / "reports"
 
 DEFAULT_TRANSACTIONS = 15_000
