@@ -27,14 +27,57 @@ STORE_CONSTRUCTORS = {"Store", "SqliteConnector", "RetryPolicy"}  # Transaction:
 COMPOSITION_ROOT = SRC / "main.py"
 
 
-def _imports(path: Path) -> set[str]:
+def _imported_names(source: str) -> set[str]:
+    """Modules and ``module.name`` for every ``from module import name``, so that
+    ``from fintrack_store import _store`` shows up as ``fintrack_store._store``."""
     names: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
     return names
+
+
+def _imports(path: Path) -> set[str]:
+    return _imported_names(path.read_text(encoding="utf-8"))
+
+
+def _store_constructions(source: str) -> list[tuple[int, str]]:
+    """Calls that build a ``STORE_CONSTRUCTORS`` object: by bare name, under an alias
+    (``from fintrack_store import Store as S``) or through a module (``fs.Store(...)``)."""
+    tree = ast.parse(source)
+    local = {name: name for name in STORE_CONSTRUCTORS}
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("fintrack_store"):
+            for alias in node.names:
+                if alias.name in STORE_CONSTRUCTORS:
+                    local[alias.asname or alias.name] = alias.name
+                else:  # a submodule, e.g. ``from fintrack_store import _store``
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            modules.update(
+                (alias.asname or alias.name).split(".")[0]
+                for alias in node.names
+                if alias.name.startswith("fintrack_store")
+            )
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in local:
+            found.append((node.lineno, local[func.id]))
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr in STORE_CONSTRUCTORS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+        ):
+            found.append((node.lineno, func.attr))
+    return found
 
 
 @pytest.mark.parametrize("layer", sorted(FORBIDDEN))
@@ -96,13 +139,35 @@ def test_fintrack_store_has_no_module_level_state() -> None:
 
 def test_store_objects_are_built_only_in_the_composition_root() -> None:
     violations = [
-        f"{path.relative_to(SRC)}:{node.lineno} builds {node.func.id}"
+        f"{path.relative_to(SRC)}:{line} builds {name}"
         for path in sorted(SRC.rglob("*.py"))
         if path != COMPOSITION_ROOT
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in STORE_CONSTRUCTORS
+        for line, name in _store_constructions(path.read_text(encoding="utf-8"))
     ]
 
     assert not violations, violations
+
+
+def test_boundary_checks_catch_indirect_imports_and_constructions() -> None:
+    """The rules above must not be bypassed by aliases or submodule imports (Task 5 audit)."""
+    source = (
+        "import fintrack_store as fs\n"
+        "from fintrack_store import _store\n"
+        "from fintrack_store import Store as S, RetryPolicy\n"
+        "a = fs.Store(None)\n"
+        "b = S(None)\n"
+        "c = _store.SqliteConnector(':memory:')\n"
+        "d = RetryPolicy()\n"
+        "e = fs.Transaction  # not built here\n"
+    )
+
+    assert "fintrack_store._store" in _imported_names(source)
+    assert _store_constructions(source) == [
+        (4, "Store"),
+        (5, "Store"),
+        (6, "SqliteConnector"),
+        (7, "RetryPolicy"),
+    ]
+    assert _store_constructions((COMPOSITION_ROOT).read_text(encoding="utf-8")), (
+        "the composition root must still be recognised as building the store"
+    )
