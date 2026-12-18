@@ -4,7 +4,6 @@ Repositories are pure data access: they do not check ownership (the domain does)
 do not open transactions themselves; ``UnitOfWork`` is the transaction boundary.
 """
 
-from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from types import TracebackType
@@ -99,4 +98,9 @@ class UnitOfWork(Protocol):
     ) -> None: ...
 
 
-UnitOfWorkFactory = Callable[[], UnitOfWork]
+class UnitOfWorkFactory(Protocol):
+    """Opens a unit of work. ``read_only=True`` promises that it only reads: the storage may
+    then run it without the write lock (SQLite: ``BEGIN DEFERRED``, ADR-0007), and rejects
+    writes inside it."""
+
+    def __call__(self, *, read_only: bool = False) -> UnitOfWork: ...

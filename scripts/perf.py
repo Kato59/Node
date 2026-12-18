@@ -234,6 +234,8 @@ def instrument_unit_of_work(out: list[tuple[float, str, float]]) -> None:
         t1 = time.perf_counter()
         out.append((time.time(), "connect", local.connect))
         out.append((time.time(), "begin_wait", t1 - t0 - local.connect))
+        mode = "read" if getattr(self, "read_only", False) else "write"
+        out.append((time.time(), f"begin_wait_{mode}", t1 - t0 - local.connect))
         started[id(self)] = t1
         return result
 
@@ -561,7 +563,7 @@ def uow_summary(path: Path, t0: float, t1: float, client_latency_s: float) -> di
         return {}
     rows = [(ts, kind, sec) for ts, kind, sec in json.loads(path.read_text("utf-8"))]
     result: dict[str, Any] = {}
-    for kind in ("connect", "begin_wait", "held"):
+    for kind in ("connect", "begin_wait", "held", "begin_wait_read", "begin_wait_write"):
         values = [sec for ts, k, sec in rows if k == kind and t0 <= ts <= t1]
         result[kind] = {**_ms(percentiles(values)), "total_s": round(sum(values), 2)}
         result[kind]["count"] = len(values)
@@ -755,6 +757,14 @@ def load(args: argparse.Namespace) -> int:
     return 0
 
 
+def _split(uow: dict[str, Any]) -> str:
+    """``begin_wait`` p95 of read-only vs writing units of work (ADR-0007 tells them apart)."""
+    read, write = uow.get("begin_wait_read", {}), uow.get("begin_wait_write", {})
+    if not read.get("count"):
+        return f"— / {write.get('p95', '—')} ({write.get('count', 0)})"
+    return f"{read['p95']} ({read['count']}) / {write['p95']} ({write['count']})"
+
+
 def load_markdown(report: dict[str, Any]) -> str:
     cfg, runs = report["config"], report["runs"]
     lines = _header(
@@ -821,8 +831,9 @@ def load_markdown(report: dict[str, Any]) -> str:
         "блокує решту запитів). Частка — сума `begin_wait` / сума клієнтських латентностей.",
         "",
         "| # | UoW | connect p50/p95, мс | begin_wait p50/p95/p99/max, мс | begin_wait Σ, с "
-        "| частка латентності | held p50/p95/p99, мс |",
-        "|---|---|---|---|---|---|---|",
+        "| частка латентності | held p50/p95/p99, мс | begin_wait p95 читання / запис "
+        "(UoW), мс |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in runs:
         u = r["unit_of_work"]
@@ -830,7 +841,8 @@ def load_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| {r['run']} | {b['count']} | {c['p50']}/{c['p95']} "
             f"| {b['p50']}/{b['p95']}/{b['p99']}/{b['max']} | {b['total_s']} "
-            f"| {u['begin_wait_share_of_latency_pct']}% | {h['p50']}/{h['p95']}/{h['p99']} |"
+            f"| {u['begin_wait_share_of_latency_pct']}% | {h['p50']}/{h['p95']}/{h['p99']} "
+            f"| {_split(u)} |"
         )
     lines += ["", "## Події сховища (з логу сервера, у вікні виміру)", ""]
     for r in runs:

@@ -342,8 +342,9 @@ class SqliteIdempotencyStore:
 class SqliteUnitOfWork:
     """Implements ``fintrack.domain.ports.UnitOfWork`` over one ``fintrack_store`` transaction."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, *, read_only: bool = False) -> None:
         self._store = store
+        self._read_only = read_only
         self._session = _Session()
         self.accounts = SqliteAccountRepository(self._session)
         self.categories = SqliteCategoryRepository(self._session)
@@ -352,7 +353,7 @@ class SqliteUnitOfWork:
         self.idempotency = SqliteIdempotencyStore(self._session)
 
     def __enter__(self) -> "SqliteUnitOfWork":
-        tx = self._store.transaction()
+        tx = self._store.transaction(read_only=self._read_only)
         with _domain_errors():
             self._session.tx = tx.__enter__()
         return self
@@ -423,8 +424,8 @@ class SqliteDatabase:
         """A raw runtime connection, for maintenance steps (``fintrack.ops``); caller closes."""
         return self._store.connect()
 
-    def unit_of_work(self) -> SqliteUnitOfWork:
-        return SqliteUnitOfWork(self._store)
+    def unit_of_work(self, *, read_only: bool = False) -> SqliteUnitOfWork:
+        return SqliteUnitOfWork(self._store, read_only=read_only)
 
     def ping(self) -> bool:
         return self._store.ping()

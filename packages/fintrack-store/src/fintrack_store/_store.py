@@ -49,7 +49,13 @@ class SqliteConnector:
 
 
 class Transaction:
-    """One unit of work: a connection of its own, ``BEGIN IMMEDIATE`` … ``COMMIT``.
+    """One unit of work: a connection of its own, ``BEGIN`` … ``COMMIT``.
+
+    A writing transaction starts with ``BEGIN IMMEDIATE``: it takes SQLite's single write
+    lock up front, so concurrent writers wait (and retry) at ``BEGIN``, never mid-way.
+    A ``read_only`` one starts with ``BEGIN DEFERRED`` on a ``query_only`` connection: in WAL
+    mode it reads a consistent snapshot without the write lock, so it neither waits for
+    writers nor blocks them, and any write inside it fails.
 
     Commits on a clean exit, rolls back on an exception; the connection is closed either way.
     Every statement goes through the retry policy and is logged as ``db op``.
@@ -62,18 +68,27 @@ class Transaction:
         retry: RetryPolicy,
         clock: Clock,
         logger: logging.Logger,
+        read_only: bool = False,
     ) -> None:
         self._connect = connect
         self._retry = retry
         self._clock = clock
         self._logger = logger
+        self._read_only = read_only
         self._conn: sqlite3.Connection | None = None
+
+    @property
+    def read_only(self) -> bool:
+        return self._read_only
 
     def __enter__(self) -> Self:
         self._conn = with_retries("connect", self._connect, self._retry, self._logger)
         try:
-            # Takes the write lock up front: concurrent writers wait/retry here, not mid-way.
-            self.run("begin", "BEGIN IMMEDIATE")
+            if self._read_only:
+                self._conn.execute("PRAGMA query_only = ON")
+                self.run("begin", "BEGIN DEFERRED")
+            else:
+                self.run("begin", "BEGIN IMMEDIATE")
         except BaseException:
             self._close()
             raise
@@ -147,9 +162,16 @@ class Store:
         self._clock = clock
         self._logger = logger
 
-    def transaction(self) -> Transaction:
-        """A new unit of work; use it as a context manager."""
-        return Transaction(self._connect, retry=self._retry, clock=self._clock, logger=self._logger)
+    def transaction(self, *, read_only: bool = False) -> Transaction:
+        """A new unit of work; use it as a context manager. ``read_only=True``: no write lock
+        (``BEGIN DEFERRED`` on a ``query_only`` connection), writes inside it fail."""
+        return Transaction(
+            self._connect,
+            retry=self._retry,
+            clock=self._clock,
+            logger=self._logger,
+            read_only=read_only,
+        )
 
     def connect(self) -> sqlite3.Connection:
         """A raw connection from the factory, for maintenance scripts (caller closes it)."""

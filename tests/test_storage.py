@@ -216,8 +216,10 @@ def test_api_returns_503_with_retry_after_and_logs_bp_id(
 ) -> None:
     client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
 
-    response = client.get(
-        "/accounts", headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-503"}
+    response = client.post(
+        "/accounts",
+        json={"name": "Main", "currency": "UAH"},
+        headers={"X-Actor-Id": "alice", "X-Business-Process-Id": "bp-503"},
     )
 
     assert response.status_code == 503
@@ -230,6 +232,21 @@ def test_api_returns_503_with_retry_after_and_logs_bp_id(
     db_lines = [line for line in log_lines() if line["logger"] == "fintrack.storage.sqlite"]
     assert len([line for line in db_lines if line["msg"] == "db busy, retrying"]) == 3
     assert {line["bp_id"] for line in db_lines} == {"bp-503"}
+
+
+def test_reads_are_served_while_another_writer_holds_the_lock(
+    db: SqliteDatabase, locked: sqlite3.Connection
+) -> None:
+    """ADR-0007: read-only units of work use BEGIN DEFERRED, so a held write lock (the
+    baseline's main wait) does not delay or fail GET requests."""
+    client = TestClient(create_app(health_probe=db, uow_factory=db.unit_of_work))
+    headers = {"X-Actor-Id": "alice"}
+
+    reads = [client.get(url, headers=headers) for url in ("/accounts", "/transactions")]
+    write = client.post("/accounts", json={"name": "Main", "currency": "UAH"}, headers=headers)
+
+    assert [r.status_code for r in reads] == [200, 200]
+    assert write.status_code == 503
 
 
 def test_db_operations_logged_with_bp_id(db: SqliteDatabase, log_lines: LogLines) -> None:

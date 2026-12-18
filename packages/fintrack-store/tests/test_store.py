@@ -201,3 +201,33 @@ def test_malformed_scripts_are_startup_errors(tmp_path: Path) -> None:
         apply_migrations(
             sqlite3.connect(":memory:"), [], "x; DROP", logger=logging.getLogger("test.store")
         )
+
+
+def test_read_only_transaction_does_not_wait_for_a_writer(connector: SqliteConnector) -> None:
+    store = _store(connector)
+    with store.transaction() as tx:
+        tx.run("parent.add", "INSERT INTO parent (name) VALUES ('committed')")
+    writer = sqlite3.connect(connector.path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO parent (name) VALUES ('uncommitted')")
+    try:
+        with store.transaction(read_only=True) as tx:  # busy_timeout=0, no retries needed
+            names = [row["name"] for row in tx.run("parent.list", "SELECT name FROM parent")]
+        with pytest.raises(StoreUnavailableError), store.transaction():
+            pass  # a writer still waits for the write lock
+    finally:
+        writer.rollback()
+        writer.close()
+
+    assert tx.read_only is True
+    assert names == ["committed"]  # a consistent snapshot, no dirty read
+
+
+def test_read_only_transaction_rejects_writes(connector: SqliteConnector) -> None:
+    with (
+        _store(connector).transaction(read_only=True) as tx,
+        pytest.raises(StoreUnavailableError, match="readonly"),
+    ):
+        tx.run("parent.add", "INSERT INTO parent (name) VALUES ('x')")
+
+    assert _count(connector, "parent") == 0
